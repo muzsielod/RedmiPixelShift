@@ -35,7 +35,11 @@ jobs:
             exit 1
           fi
           echo "Using sdkmanager: $SDKMANAGER"
+          # sdkmanager exits after accepting all licenses; yes may then receive SIGPIPE.
+          # Keep the sdkmanager exit code while avoiding a false failure from yes.
+          set +o pipefail
           yes | "$SDKMANAGER" --licenses
+          set -o pipefail
           "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
       - name: Build debug APK
         run: gradle --no-daemon :app:assembleDebug
