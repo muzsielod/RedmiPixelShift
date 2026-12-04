@@ -13,7 +13,6 @@ import android.os.Bundle;
 import android.util.Range;
 import android.util.Size;
 import android.view.Gravity;
-import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -23,7 +22,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 
 public final class MainActivity extends Activity {
     private static final int CAMERA_PERMISSION_REQUEST = 41;
@@ -115,7 +113,7 @@ public final class MainActivity extends Activity {
 
         for (String id : ids) {
             CameraCharacteristics c = manager.getCameraCharacteristics(id);
-            out.append("\n").append("=".repeat(48)).append("\n");
+            out.append("\n================================================\n");
             out.append("CAMERA ").append(id).append("  (").append(lensFacing(c.get(CameraCharacteristics.LENS_FACING))).append(")\n");
             Integer level = c.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
             out.append("Hardware level: ").append(hardwareLevel(level)).append('\n');
@@ -193,19 +191,23 @@ public final class MainActivity extends Activity {
     private static String capabilities(int[] values) {
         if (values == null) return "not reported";
         StringBuilder s = new StringBuilder(Arrays.toString(values)).append(" [");
-        Map<Integer, String> names = Map.of(
-                CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE, "BACKWARD_COMPATIBLE",
-                CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR, "MANUAL_SENSOR",
-                CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING, "MANUAL_POST_PROCESSING",
-                CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW, "RAW",
-                CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_BURST_CAPTURE, "BURST_CAPTURE",
-                CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA, "LOGICAL_MULTI_CAMERA",
-                CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_ULTRA_HIGH_RESOLUTION_SENSOR, "ULTRA_HIGH_RESOLUTION_SENSOR"
-        );
         List<String> labels = new ArrayList<>();
-        for (int value : values) labels.add(names.getOrDefault(value, "CAP_" + value));
+        for (int value : values) labels.add(capabilityName(value));
         s.append(String.join(", ", labels)).append(']');
         return s.toString();
+    }
+
+    private static String capabilityName(int value) {
+        switch (value) {
+            case CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE: return "BACKWARD_COMPATIBLE";
+            case CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR: return "MANUAL_SENSOR";
+            case CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING: return "MANUAL_POST_PROCESSING";
+            case CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW: return "RAW";
+            case CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_BURST_CAPTURE: return "BURST_CAPTURE";
+            case CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA: return "LOGICAL_MULTI_CAMERA";
+            case CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_ULTRA_HIGH_RESOLUTION_SENSOR: return "ULTRA_HIGH_RESOLUTION_SENSOR";
+            default: return "CAP_" + value;
+        }
     }
 
     private static String hardwareLevel(Integer value) {
