@@ -119,7 +119,7 @@ public final class MainActivity extends Activity {
             out.append("Hardware level: ").append(hardwareLevel(level)).append('\n');
             out.append("Capabilities: ").append(capabilities(c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES))).append('\n');
             appendSize(out, "Pixel array", c.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE));
-            appendSize(out, "Pre-correction active array", c.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE));
+            appendRect(out, "Pre-correction active array", c.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE));
             appendRect(out, "Active array", c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE));
 
             float[] focal = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
