@@ -3,6 +3,8 @@ package io.github.muzsielod.redmipixelshift;
 import android.Manifest;
 import android.app.Activity;
 import android.content.pm.PackageManager;
+import android.content.Intent;
+import android.net.Uri;
 import android.graphics.Color;
 import android.graphics.ImageFormat;
 import android.hardware.camera2.CameraCharacteristics;
@@ -17,6 +19,10 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.OutputStream;
+import java.io.IOException;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -25,7 +31,9 @@ import java.util.Locale;
 
 public final class MainActivity extends Activity {
     private static final int CAMERA_PERMISSION_REQUEST = 41;
+    private static final int SAVE_REPORT_REQUEST = 42;
     private TextView reportView;
+    private String latestReport = "";
 
     @Override
     public void onCreate(Bundle state) {
@@ -67,6 +75,11 @@ public final class MainActivity extends Activity {
         });
         root.addView(refresh, new LinearLayout.LayoutParams(-1, dp(52)));
 
+        Button save = new Button(this);
+        save.setText("Save report (.txt)");
+        save.setOnClickListener(v -> saveReport());
+        root.addView(save, new LinearLayout.LayoutParams(-1, dp(52)));
+
         ScrollView scroll = new ScrollView(this);
         reportView = new TextView(this);
         reportView.setTextColor(Color.rgb(220, 225, 232));
@@ -91,9 +104,46 @@ public final class MainActivity extends Activity {
 
     private void refreshReport() {
         try {
-            reportView.setText(buildReport());
+            latestReport = buildReport();
+            reportView.setText(latestReport);
         } catch (Exception e) {
-            reportView.setText("Camera inspection failed\n\n" + e.getClass().getSimpleName() + ": " + e.getMessage());
+            latestReport = "Camera inspection failed\n\n" + e.getClass().getSimpleName() + ": " + e.getMessage();
+            reportView.setText(latestReport);
+        }
+    }
+
+    private void saveReport() {
+        if (latestReport == null || latestReport.isEmpty()) {
+            Toast.makeText(this, "No report is available yet. Refresh the report first.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("text/plain");
+        intent.putExtra(Intent.EXTRA_TITLE, "RedmiPixelShift-camera-report.txt");
+        try {
+            startActivityForResult(intent, SAVE_REPORT_REQUEST);
+        } catch (Exception e) {
+            Toast.makeText(this, "Could not open the save dialog: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != SAVE_REPORT_REQUEST || resultCode != RESULT_OK || data == null) return;
+        Uri uri = data.getData();
+        if (uri == null) {
+            Toast.makeText(this, "No save location was selected.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try (OutputStream stream = getContentResolver().openOutputStream(uri, "w")) {
+            if (stream == null) throw new IOException("Unable to open the selected destination.");
+            stream.write(latestReport.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            stream.flush();
+            Toast.makeText(this, "Report saved successfully.", Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "Could not save report: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
     }
 
