@@ -276,6 +276,22 @@ final class DngFrameRegistration {
                         "Frame %02d: offsetX=%+.3f px, offsetY=%+.3f px, correlation=%.4f, peakMargin=%.4f, %s — %s\n",
                         frame.index + 1, frame.offsetX, frame.offsetY, frame.confidence, frame.peakMargin,
                         frame.usable ? "CANDIDATE" : "REJECT", frame.note));
+                if (!frame.regions.isEmpty()) {
+                    out.append("  Spatial consistency grid (3x3; coordinates are CFA sensor pixels):\n");
+                    for (RegionResult region : frame.regions) {
+                        if (Double.isFinite(region.offsetX) && Double.isFinite(region.offsetY)) {
+                            out.append(String.format(Locale.US,
+                                    "  Region [%d,%d]: offsetX=%+.3f px, offsetY=%+.3f px, correlation=%.4f, peakMargin=%.4f, deviationFromGlobal=%.3f px, %s\n",
+                                    region.row + 1, region.col + 1, region.offsetX, region.offsetY,
+                                    region.confidence, region.peakMargin, region.deviationFromGlobal,
+                                    region.withinSearchRange ? "IN RANGE" : "SEARCH BOUNDARY"));
+                        } else {
+                            out.append(String.format(Locale.US,
+                                    "  Region [%d,%d]: unavailable — local correlation could not be calculated\n",
+                                    region.row + 1, region.col + 1));
+                        }
+                    }
+                }
             }
             out.append("Frames accepted as translation candidates: ").append(usable)
                     .append("/").append(frames.size()).append("\n")
