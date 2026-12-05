@@ -24,9 +24,30 @@ final class DngMetadataInspector {
     private DngMetadataInspector() {}
 
     static String inspect(InputStream input, String displayName) throws IOException {
+        return analyze(input, displayName).report;
+    }
+
+    static Analysis analyze(InputStream input, String displayName) throws IOException {
         byte[] data = readBounded(input);
         Tiff tiff = new Tiff(data);
-        return tiff.report(displayName, data.length);
+        String report = tiff.report(displayName, data.length);
+        return new Analysis(report, tiff.previewMosaic,
+                tiff.previewBlackLevel, tiff.previewWhiteLevel);
+    }
+
+    static final class Analysis {
+        final String report;
+        final DngCfaReconstructor.Mosaic mosaic;
+        final Double blackLevel;
+        final Double whiteLevel;
+
+        Analysis(String report, DngCfaReconstructor.Mosaic mosaic,
+                Double blackLevel, Double whiteLevel) {
+            this.report = report;
+            this.mosaic = mosaic;
+            this.blackLevel = blackLevel;
+            this.whiteLevel = whiteLevel;
+        }
     }
 
     private static byte[] readBounded(InputStream input) throws IOException {
@@ -51,6 +72,9 @@ final class DngMetadataInspector {
         private final List<Long> subIfdOffsets = new ArrayList<>();
         private final List<Map<Integer, Entry>> subIfds = new ArrayList<>();
         private long firstIfd;
+        private DngCfaReconstructor.Mosaic previewMosaic;
+        private Double previewBlackLevel;
+        private Double previewWhiteLevel;
 
         Tiff(byte[] data) throws IOException {
             this.data = data;
@@ -165,6 +189,8 @@ final class DngMetadataInspector {
             append(out, "DefaultCropSize", 50720, ifd);
             append(out, "ActiveArea", 50829, ifd);
             append(out, "OpcodeList1", 51008, ifd);
+            append(out, "OpcodeList2", 51009, ifd);
+            append(out, "OpcodeList3", 51022, ifd);
             appendColorMetadataValidation(out, ifd);
             out.append("Pixel data layout: ").append(layoutDescription(ifd)).append('\n');
             if (first(ifd, 259, -1) == 7) {
@@ -264,6 +290,21 @@ final class DngMetadataInspector {
                     }
                     DngCfaReconstructor.appendPlaneStatistics(out, mosaic,
                             blackLevel, whiteLevel, thresholdsComparable);
+                    if (previewMosaic == null) {
+                        previewMosaic = mosaic;
+                        previewBlackLevel = blackLevel;
+                        boolean previewLevelsSafe = blackLevel != null
+                                && whiteLevelEntry != null && whiteLevelEntry.count == 1
+                                && (whiteLevelEntry.type == 3 || whiteLevelEntry.type == 4)
+                                && whiteValue > blackLevel
+                                && !ifd.containsKey(50712)
+                                && !ifd.containsKey(50715)
+                                && !ifd.containsKey(50716)
+                                && !ifd.containsKey(51008)
+                                && !ifd.containsKey(51009)
+                                && !ifd.containsKey(51022);
+                        previewWhiteLevel = previewLevelsSafe ? (double) whiteValue : null;
+                    }
                 } catch (IOException e) {
                     out.append("CFA raster reconstruction: NOT SUPPORTED — ")
                             .append(e.getMessage() == null ? "CFA layout validation failed" : e.getMessage())
@@ -283,8 +324,9 @@ final class DngMetadataInspector {
         private Double uniformBlackLevel(Map<Integer, Entry> ifd) {
             Entry entry = ifd.get(50714);
             if (entry == null) return null;
+            if (entry.count > MAX_VALUES_TO_PRINT + 1) return null;
             double[] values = entry.rationalValues();
-            if (values.length == 0) return null;
+            if (values.length == 0 || values.length != entry.count) return null;
             double first = values[0];
             if (!Double.isFinite(first)) return null;
             for (double value : values) {
