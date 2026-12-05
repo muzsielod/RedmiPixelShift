@@ -101,8 +101,12 @@ final class DngRgbPreviewRenderer {
         }
 
         long count = 0;
-        for (long value : histogram) count += value;
-        if (count == 0 || histogram[1] + histogram[2] == 0) {
+        long positiveCount = 0;
+        for (int i = 0; i < histogram.length; i++) {
+            count += histogram[i];
+            if (i > 0) positiveCount += histogram[i];
+        }
+        if (count == 0 || positiveCount == 0) {
             throw new IOException("DNG color conversion produced no positive finite luminance.");
         }
         long rank = Math.max(1L, (long) Math.ceil(count * 0.995));
