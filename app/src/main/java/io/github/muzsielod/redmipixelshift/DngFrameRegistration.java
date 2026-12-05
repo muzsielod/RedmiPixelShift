@@ -28,7 +28,7 @@ final class DngFrameRegistration {
         DngCfaReconstructor.Mosaic reference = frames.get(0);
         Plane ref = extractGreenPhase(reference);
         List<FrameResult> results = new ArrayList<>();
-        results.add(new FrameResult(0, 0.0, 0.0, 1.0, true,
+        results.add(new FrameResult(0, 0.0, 0.0, 1.0, 0.0, true,
                 "Reference frame; no offset estimated."));
         for (int i = 1; i < frames.size(); i++) {
             DngCfaReconstructor.Mosaic candidate = frames.get(i);
