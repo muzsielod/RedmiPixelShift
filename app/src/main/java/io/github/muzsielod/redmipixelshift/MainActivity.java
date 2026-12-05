@@ -53,6 +53,8 @@ public final class MainActivity extends Activity {
     private Uri dngFolderUri;
     private RawDngCapture rawCapture;
     private int pendingFrameCount;
+    private boolean fusionSelection;
+    private boolean latestPreviewIsFusion;
 
     @Override
     public void onCreate(Bundle state) {
@@ -112,6 +114,11 @@ public final class MainActivity extends Activity {
         analyzeDng.setText("Analyze / register selected DNG frames");
         analyzeDng.setOnClickListener(v -> chooseDngFiles());
         root.addView(analyzeDng, new LinearLayout.LayoutParams(-1, dp(48)));
+
+        Button fuseFrames = new Button(this);
+        fuseFrames.setText("Create fused image from selected DNGs");
+        fuseFrames.setOnClickListener(v -> { fusionSelection = true; chooseDngFiles(); });
+        root.addView(fuseFrames, new LinearLayout.LayoutParams(-1, dp(48)));
 
         Button createPreview = new Button(this);
         createPreview.setText("Generate RGB preview from DNG");
@@ -249,7 +256,7 @@ public final class MainActivity extends Activity {
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("image/jpeg");
-        intent.putExtra(Intent.EXTRA_TITLE, "RedmiPixelShift-RGB-preview.jpg");
+        intent.putExtra(Intent.EXTRA_TITLE, latestPreviewIsFusion ? "RedmiPixelShift-fused.jpg" : "RedmiPixelShift-RGB-preview.jpg");
         try {
             startActivityForResult(intent, SAVE_PREVIEW_REQUEST);
         } catch (Exception e) {
@@ -288,6 +295,8 @@ public final class MainActivity extends Activity {
                     previewView.setImageBitmap(completed);
                     previewView.setVisibility(View.VISIBLE);
                     savePreviewButton.setEnabled(true);
+                    latestPreviewIsFusion = false;
+                    savePreviewButton.setText("Save RGB preview (.jpg)");
                     latestReport = report;
                     reportView.setText(report);
                     previewInProgress = false;
@@ -326,6 +335,16 @@ public final class MainActivity extends Activity {
             return;
         }
         final List<Uri> files = new ArrayList<>(selected);
+        if (fusionSelection) {
+            fusionSelection = false;
+            if (files.size() < 2 || files.size() > 8) {
+                captureStatus.setText("Fusion requires 2 to 8 DNG frames.");
+                Toast.makeText(this, "Select 2 to 8 DNG frames.", Toast.LENGTH_LONG).show();
+                return;
+            }
+            generateFusion(files);
+            return;
+        }
         captureStatus.setText("Inspecting and registering " + files.size() + " DNG file(s)…");
         new Thread(() -> {
             StringBuilder result = new StringBuilder("DNG METADATA ANALYSIS\n");
@@ -377,6 +396,59 @@ public final class MainActivity extends Activity {
                 Toast.makeText(MainActivity.this, "DNG registration analysis complete.", Toast.LENGTH_SHORT).show();
             });
         }, "DngMetadataInspector").start();
+    }
+
+    private void generateFusion(List<Uri> files) {
+        if (previewInProgress) {
+            Toast.makeText(this, "Image processing is already running.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        previewInProgress = true;
+        captureStatus.setText("Decoding and fusing " + files.size() + " RAW frames…");
+        new Thread(() -> {
+            DngMultiFrameFusion.Result fusion = null;
+            try {
+                List<DngMetadataInspector.Analysis> analyses = new ArrayList<>();
+                StringBuilder names = new StringBuilder();
+                for (int i = 0; i < files.size(); i++) {
+                    Uri uri = files.get(i);
+                    String name = queryDisplayName(uri);
+                    try (InputStream input = getContentResolver().openInputStream(uri)) {
+                        if (input == null) throw new IOException("Could not open " + name);
+                        analyses.add(DngMetadataInspector.analyze(input, name));
+                    }
+                    if (i > 0) names.append(", ");
+                    names.append(name);
+                }
+                fusion = DngMultiFrameFusion.fuse(analyses);
+                Bitmap completed = fusion.bitmap;
+                String report = fusion.report + "\nInput files: " + names + "\n";
+                DngMultiFrameFusion.Result completedFusion = fusion;
+                runOnUiThread(() -> {
+                    Bitmap previous = latestPreview;
+                    latestPreview = completed;
+                    latestPreviewIsFusion = true;
+                    previewView.setImageBitmap(completed);
+                    previewView.setVisibility(View.VISIBLE);
+                    savePreviewButton.setEnabled(true);
+                    savePreviewButton.setText("Save fused JPEG");
+                    latestReport = report;
+                    reportView.setText(report);
+                    previewInProgress = false;
+                    captureStatus.setText("Fusion complete — " + completedFusion.fusedFrames + " frames combined.");
+                    if (previous != null && previous != completed && !previous.isRecycled()) previous.recycle();
+                    Toast.makeText(MainActivity.this, "Fused image created.", Toast.LENGTH_LONG).show();
+                });
+            } catch (Exception e) {
+                if (fusion != null && fusion.bitmap != null && !fusion.bitmap.isRecycled()) fusion.bitmap.recycle();
+                runOnUiThread(() -> {
+                    previewInProgress = false;
+                    captureStatus.setText("Fusion failed: " + e.getMessage());
+                    reportView.setText("FUSION FAILED\n" + e.getClass().getSimpleName() + ": " + e.getMessage());
+                    Toast.makeText(MainActivity.this, "Fusion failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                });
+            }
+        }, "DngMultiFrameFusion").start();
     }
 
     private String queryDisplayName(Uri uri) {
