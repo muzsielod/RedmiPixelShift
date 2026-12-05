@@ -55,6 +55,17 @@ final class DngColorTransform {
         double[][] cc1 = matrix(a.cameraCalibration1), cc2 = matrix(a.cameraCalibration2);
         double[][] fm1 = matrix(a.forwardMatrix1), fm2 = matrix(a.forwardMatrix2);
         double[][] ab = diagonal(analog);
+        int[] planeForColor = {-1, -1, -1};
+        if (a.mosaic == null || a.mosaic.planeColors == null || a.mosaic.planeColors.length != 3) {
+            throw new IOException("DNG CFA plane-to-color mapping is unavailable.");
+        }
+        for (int plane = 0; plane < 3; plane++) {
+            int color = a.mosaic.planeColors[plane];
+            if (color < 0 || color > 2 || planeForColor[color] != -1) {
+                throw new IOException("DNG color rendering requires one red, green and blue CFA plane.");
+            }
+            planeForColor[color] = plane;
+        }
 
         // Iterate because the interpolated ColorMatrix is itself needed to
         // infer the scene white point from AsShotNeutral.
@@ -85,7 +96,16 @@ final class DngColorTransform {
         });
         double[][] cameraToXyz = multiply(multiply(fm, d), invert(abCc));
         validateMatrix(cameraToXyz, "DNG camera-to-XYZ transform");
-        return new DngColorTransform(cameraToXyz, t, kelvin);
+        DngColorTransform result = new DngColorTransform(cameraToXyz, t, kelvin);
+        // The demosaicer emits RGB order, while DNG matrices are ordered by
+        // ColorPlanes. Reorder the transform columns using CFAPlaneColor.
+        for (int row = 0; row < 3; row++) {
+            double[] original = result.cameraToLinearSrgb[row].clone();
+            for (int color = 0; color < 3; color++) {
+                result.cameraToLinearSrgb[row][color] = original[planeForColor[color]];
+            }
+        }
+        return result;
     }
 
     double[] toLinearSrgb(double red, double green, double blue) {
