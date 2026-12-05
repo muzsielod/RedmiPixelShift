@@ -15,8 +15,8 @@ public class DngMetadataInspectorDecodeTest {
         assertTrue(report, report.contains("RAW decode status: SUCCESS"));
         assertTrue(report, report.contains("Decoded SOF3 frame: 2x1, components=2, precision=8 bit"));
         assertTrue(report, report.contains("Decoded samples: 4"));
-        assertTrue(report, report.contains("Component 0 sample range: 128..128"));
-        assertTrue(report, report.contains("Component 1 sample range: 128..128"));
+        assertTrue(report, report.contains("Component 0 statistics: min=128, max=128"));
+        assertTrue(report, report.contains("Component 1 statistics: min=128, max=128"));
         assertTrue(report, report.contains("CFA reconstruction/demosaicing: NOT performed."));
     }
 
