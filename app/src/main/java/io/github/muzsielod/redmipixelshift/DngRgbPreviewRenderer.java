@@ -75,7 +75,6 @@ final class DngRgbPreviewRenderer {
     private static double findExposureScale(DngCfaReconstructor.Mosaic mosaic,
             double black, double white, DngColorTransform transform) throws IOException {
         long[] histogram = new long[HISTOGRAM_SIZE];
-        long count = 0;
         double[] linear = new double[3];
         try {
             DngEdgeAwareDemosaicer.process(mosaic, (y, red, green, blue) -> {
@@ -86,10 +85,12 @@ final class DngRgbPreviewRenderer {
                             normalizeSample(blue[x], black, white), linear);
                     double luminance = SRGB_LUMA[0] * linear[0]
                             + SRGB_LUMA[1] * linear[1] + SRGB_LUMA[2] * linear[2];
-                    if (!Double.isFinite(luminance) || luminance <= 0) continue;
-                    int bin = (int) Math.min(HISTOGRAM_SIZE - 1,
-                            Math.floor(Math.min(HISTOGRAM_MAX, luminance)
-                                    * (HISTOGRAM_SIZE - 1) / HISTOGRAM_MAX));
+                    int bin = 0;
+                    if (Double.isFinite(luminance) && luminance > 0) {
+                        bin = (int) Math.min(HISTOGRAM_SIZE - 1,
+                                Math.floor(Math.min(HISTOGRAM_MAX, luminance)
+                                        * (HISTOGRAM_SIZE - 1) / HISTOGRAM_MAX));
+                    }
                     histogram[bin]++;
                 }
             });
@@ -99,8 +100,11 @@ final class DngRgbPreviewRenderer {
             throw new IOException("Unable to measure exposure after DNG color conversion.", e);
         }
 
+        long count = 0;
         for (long value : histogram) count += value;
-        if (count == 0) throw new IOException("DNG color conversion produced no positive finite luminance.");
+        if (count == 0 || histogram[1] + histogram[2] == 0) {
+            throw new IOException("DNG color conversion produced no positive finite luminance.");
+        }
         long rank = Math.max(1L, (long) Math.ceil(count * 0.995));
         long cumulative = 0;
         int percentile = 0;
