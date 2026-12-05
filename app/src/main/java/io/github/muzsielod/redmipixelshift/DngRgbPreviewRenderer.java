@@ -52,8 +52,8 @@ final class DngRgbPreviewRenderer {
         }
 
         try {
+            int[] row = new int[width];
             DngEdgeAwareDemosaicer.process(mosaic, (y, red, green, blue) -> {
-                int[] row = new int[width];
                 for (int x = 0; x < width; x++) {
                     int r = clampIndex(red[x]);
                     int g = clampIndex(green[x]);
