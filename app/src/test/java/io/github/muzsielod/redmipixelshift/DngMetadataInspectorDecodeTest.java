@@ -1,5 +1,6 @@
 package io.github.muzsielod.redmipixelshift;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 import java.io.ByteArrayInputStream;
@@ -7,6 +8,43 @@ import java.io.ByteArrayOutputStream;
 import org.junit.Test;
 
 public class DngMetadataInspectorDecodeTest {
+    @Test
+    public void acceptsOptionalAndPreviewSkippableOpcodeLists() throws Exception {
+        assertEquals(2, DngMetadataInspector.countSkippableOpcodes(opcodeList(1, 2)));
+    }
+
+    @Test
+    public void rejectsMandatoryUnsupportedOpcode() throws Exception {
+        try {
+            DngMetadataInspector.countSkippableOpcodes(opcodeList(0));
+            throw new AssertionError("Mandatory unsupported opcode must be rejected.");
+        } catch (java.io.IOException expected) {
+            assertTrue(expected.getMessage().contains("mandatory"));
+        }
+    }
+
+    @Test
+    public void rejectsTruncatedOpcodeList() throws Exception {
+        try {
+            DngMetadataInspector.countSkippableOpcodes(new byte[]{0, 0, 0, 1, 0});
+            throw new AssertionError("Truncated opcode list must be rejected.");
+        } catch (java.io.IOException expected) {
+            assertTrue(expected.getMessage().contains("Truncated"));
+        }
+    }
+
+    private static byte[] opcodeList(int... flags) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        u32be(out, flags.length);
+        for (int flag : flags) {
+            u32be(out, 9);             // GainMap opcode ID
+            u32be(out, 0x01030000);    // DNG 1.3.0.0
+            u32be(out, flag);
+            u32be(out, 0);             // Empty parameter block
+        }
+        return out.toByteArray();
+    }
+
     @Test
     public void decodesSupportedSingleStripDngAndReportsPerComponentRanges() throws Exception {
         byte[] dng = tinyDng(twoComponentJpeg(), 0);
@@ -82,6 +120,10 @@ public class DngMetadataInspectorDecodeTest {
 
     private static void marker(ByteArrayOutputStream out, int marker) {
         out.write(0xff); out.write(marker);
+    }
+    private static void u32be(ByteArrayOutputStream out, long value) {
+        out.write((int) (value >>> 24) & 255); out.write((int) (value >>> 16) & 255);
+        out.write((int) (value >>> 8) & 255); out.write((int) value & 255);
     }
     private static void u16be(ByteArrayOutputStream out, int value) {
         out.write((value >>> 8) & 255); out.write(value & 255);
