@@ -12,9 +12,9 @@ import java.util.Map;
 /**
  * Bounded, read-only TIFF/DNG metadata inspector.
  *
- * This deliberately does not decode or modify RAW pixel samples. It validates
- * the container layout and reports the tags required before a CFA-aware decoder
- * can safely be implemented.
+ * This performs bounded, read-only decoding of supported lossless-JPEG DNG strips.
+ * It reports component samples for validation but deliberately does not map them
+ * onto a CFA raster, demosaic, or modify the source DNG.
  */
 final class DngMetadataInspector {
     private static final int MAX_FILE_BYTES = 128 * 1024 * 1024;
@@ -111,7 +111,8 @@ final class DngMetadataInspector {
                 out.append("\n--- SUBIFD ").append(i + 1).append(" @ ").append(subIfdOffsets.get(i)).append(" ---\n");
                 appendIfd(out, "RAW/SUBIFD " + (i + 1), subIfds.get(i));
             }
-            out.append("RAW decode status: metadata only; pixel samples have NOT been decoded.\n");
+            out.append("RAW decode scope: supported lossless-JPEG strips are decoded for validation only.\n");
+            out.append("CFA reconstruction/demosaicing: NOT performed.\n");
             return out.toString();
         }
 
@@ -148,15 +149,67 @@ final class DngMetadataInspector {
             append(out, "OpcodeList1", 51008, ifd);
             out.append("Pixel data layout: ").append(layoutDescription(ifd)).append('\n');
             if (first(ifd, 259, -1) == 7) {
-                Entry stripOffset = ifd.get(273);
-                Entry stripCount = ifd.get(279);
-                if (stripOffset != null && stripCount != null) {
-                    long[] offsets = stripOffset.values();
-                    long[] counts = stripCount.values();
-                    if (offsets.length > 0 && counts.length > 0) {
-                        out.append("JPEG stream: ").append(DngLosslessJpegInspector.inspect(data, offsets[0], counts[0])).append('\n');
+                decodeLosslessJpegStrip(out, ifd);
+            }
+        }
+
+        private void decodeLosslessJpegStrip(StringBuilder out, Map<Integer, Entry> ifd) {
+            Entry offsetsEntry = ifd.get(273);
+            Entry countsEntry = ifd.get(279);
+            if (offsetsEntry == null || countsEntry == null) {
+                out.append("RAW decode status: NOT ATTEMPTED — strip offsets/counts are missing.\n");
+                return;
+            }
+            if (offsetsEntry.count != 1 || countsEntry.count != 1) {
+                out.append("RAW decode status: NOT SUPPORTED — exactly one JPEG strip is required; found ")
+                        .append(offsetsEntry.count).append(" offset(s) and ")
+                        .append(countsEntry.count).append(" byte-count value(s).\n");
+                return;
+            }
+            long[] offsets = offsetsEntry.values();
+            long[] counts = countsEntry.values();
+            if (offsets.length != 1 || counts.length != 1 || counts[0] <= 0) {
+                out.append("RAW decode status: FAILED — invalid strip offset or byte count.\n");
+                return;
+            }
+            out.append("JPEG stream: ")
+                    .append(DngLosslessJpegInspector.inspect(data, offsets[0], counts[0])).append('\n');
+            try {
+                DngLosslessJpegDecoder.Decoded decoded =
+                        DngLosslessJpegDecoder.decode(data, offsets[0], counts[0]);
+                long sampleCount = (long) decoded.width * decoded.height * decoded.components;
+                out.append("RAW decode status: SUCCESS — lossless JPEG entropy stream decoded.\n");
+                out.append("Decoded SOF3 frame: ").append(decoded.width).append('x').append(decoded.height)
+                        .append(", components=").append(decoded.components)
+                        .append(", precision=").append(decoded.precision).append(" bit")
+                        .append(", pointTransform=").append(decoded.pointTransform).append('\n');
+                out.append("Decoded samples: ").append(sampleCount)
+                        .append(" (component-interleaved; not yet mapped to the DNG CFA raster).\n");
+                for (int component = 0; component < decoded.components; component++) {
+                    int min = Integer.MAX_VALUE;
+                    int max = Integer.MIN_VALUE;
+                    for (int y = 0; y < decoded.height; y++) {
+                        for (int x = 0; x < decoded.width; x++) {
+                            int value = decoded.unsignedSample(x, y, component);
+                            if (value < min) min = value;
+                            if (value > max) max = value;
+                        }
                     }
+                    out.append("Component ").append(component)
+                            .append(" sample range: ").append(min).append("..").append(max).append('\n');
                 }
+                long ifdWidth = first(ifd, 256, -1);
+                long ifdHeight = first(ifd, 257, -1);
+                if (ifdWidth > 0 && ifdHeight > 0
+                        && (ifdWidth != decoded.width || ifdHeight != decoded.height)) {
+                    out.append("Dimension note: TIFF IFD is ").append(ifdWidth).append('x').append(ifdHeight)
+                            .append("; SOF3 stream is ").append(decoded.width).append('x').append(decoded.height)
+                            .append(". No raster/CFA mapping has been inferred.\n");
+                }
+            } catch (IOException e) {
+                out.append("RAW decode status: FAILED — ")
+                        .append(e.getClass().getSimpleName()).append(": ")
+                        .append(e.getMessage() == null ? "unknown decoder error" : e.getMessage()).append('\n');
             }
         }
 
