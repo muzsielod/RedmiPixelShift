@@ -141,10 +141,12 @@ final class JpegSuperResolution {
                 if(s>best){best=s;bestX=dx;bestY=dy;}
             }
         }
-        double subX=parabolic(scores[bestY+SEARCH_RADIUS][bestX+SEARCH_RADIUS-1],best,
-                scores[bestY+SEARCH_RADIUS][bestX+SEARCH_RADIUS+1]);
-        double subY=parabolic(scores[bestY+SEARCH_RADIUS-1][bestX+SEARCH_RADIUS],best,
-                scores[bestY+SEARCH_RADIUS+1][bestX+SEARCH_RADIUS]);
+        double subX=(Math.abs(bestX)<SEARCH_RADIUS)
+                ? parabolic(scores[bestY+SEARCH_RADIUS][bestX+SEARCH_RADIUS-1],best,
+                    scores[bestY+SEARCH_RADIUS][bestX+SEARCH_RADIUS+1]) : 0.0;
+        double subY=(Math.abs(bestY)<SEARCH_RADIUS)
+                ? parabolic(scores[bestY+SEARCH_RADIUS-1][bestX+SEARCH_RADIUS],best,
+                    scores[bestY+SEARCH_RADIUS+1][bestX+SEARCH_RADIUS]) : 0.0;
         return new Estimate(bestX+subX,bestY+subY,best);
     }
 
