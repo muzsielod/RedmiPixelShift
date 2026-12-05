@@ -47,6 +47,7 @@ public final class MainActivity extends Activity {
     private ImageView previewView;
     private Button savePreviewButton;
     private Bitmap latestPreview;
+    private boolean previewInProgress;
     private TextView captureStatus;
     private String latestReport = "";
     private Uri dngFolderUri;
@@ -257,6 +258,11 @@ public final class MainActivity extends Activity {
     }
 
     private void generateRgbPreview(Uri uri) {
+        if (previewInProgress) {
+            Toast.makeText(this, "An RGB preview is already being generated.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        previewInProgress = true;
         captureStatus.setText("Decoding DNG and rendering RGB preview…");
         new Thread(() -> {
             Bitmap bitmap = null;
@@ -281,6 +287,7 @@ public final class MainActivity extends Activity {
                     savePreviewButton.setEnabled(true);
                     latestReport = report;
                     reportView.setText(report);
+                    previewInProgress = false;
                     captureStatus.setText("RGB preview generated — " + completed.getWidth() + "x" + completed.getHeight() + ".");
                     if (previous != null && previous != completed && !previous.isRecycled()) previous.recycle();
                     Toast.makeText(MainActivity.this, "RGB preview generated.", Toast.LENGTH_SHORT).show();
@@ -288,6 +295,7 @@ public final class MainActivity extends Activity {
             } catch (Exception e) {
                 if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
                 runOnUiThread(() -> {
+                    previewInProgress = false;
                     captureStatus.setText("RGB preview failed: " + e.getMessage());
                     Toast.makeText(MainActivity.this, "RGB preview failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
                 });
