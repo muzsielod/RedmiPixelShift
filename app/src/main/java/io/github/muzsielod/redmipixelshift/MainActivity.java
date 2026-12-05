@@ -4,6 +4,9 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.pm.PackageManager;
 import android.content.Intent;
+import android.content.ClipData;
+import android.database.Cursor;
+import android.provider.OpenableColumns;
 import android.net.Uri;
 import android.graphics.Color;
 import android.graphics.ImageFormat;
@@ -22,6 +25,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.OutputStream;
+import java.io.InputStream;
 import java.io.IOException;
 
 import java.util.ArrayList;
@@ -33,6 +37,7 @@ public final class MainActivity extends Activity {
     private static final int CAMERA_PERMISSION_REQUEST = 41;
     private static final int SAVE_REPORT_REQUEST = 42;
     private static final int SELECT_DNG_FOLDER_REQUEST = 43;
+    private static final int SELECT_DNG_FILES_REQUEST = 44;
     private TextView reportView;
     private TextView captureStatus;
     private String latestReport = "";
@@ -93,6 +98,11 @@ public final class MainActivity extends Activity {
         chooseFolder.setText("Choose DNG save folder");
         chooseFolder.setOnClickListener(v -> chooseDngFolder());
         root.addView(chooseFolder, new LinearLayout.LayoutParams(-1, dp(48)));
+
+        Button analyzeDng = new Button(this);
+        analyzeDng.setText("Analyze selected DNG frames");
+        analyzeDng.setOnClickListener(v -> chooseDngFiles());
+        root.addView(analyzeDng, new LinearLayout.LayoutParams(-1, dp(48)));
 
         Button captureFour = new Button(this);
         captureFour.setText("Capture 4 RAW / DNG frames");
@@ -175,6 +185,79 @@ public final class MainActivity extends Activity {
         startActivityForResult(intent, SELECT_DNG_FOLDER_REQUEST);
     }
 
+    private void chooseDngFiles() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/x-adobe-dng", "application/octet-stream"});
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, SELECT_DNG_FILES_REQUEST);
+        } catch (Exception e) {
+            Toast.makeText(this, "Could not open the DNG picker: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void analyzeDngFiles(Intent data) {
+        List<Uri> selected = new ArrayList<>();
+        if (data.getClipData() != null) {
+            ClipData clip = data.getClipData();
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                Uri uri = clip.getItemAt(i).getUri();
+                if (uri != null) selected.add(uri);
+            }
+        } else if (data.getData() != null) {
+            selected.add(data.getData());
+        }
+        if (selected.isEmpty()) {
+            captureStatus.setText("No DNG files selected.");
+            return;
+        }
+        if (selected.size() > 16) {
+            Toast.makeText(this, "Select up to 16 DNG files per analysis.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        final List<Uri> files = new ArrayList<>(selected);
+        captureStatus.setText("Inspecting " + files.size() + " DNG file(s)…");
+        new Thread(() -> {
+            StringBuilder result = new StringBuilder("DNG METADATA ANALYSIS\n");
+            result.append("Selected files: ").append(files.size()).append("\n");
+            for (int i = 0; i < files.size(); i++) {
+                Uri uri = files.get(i);
+                try {
+                    String name = queryDisplayName(uri);
+                    try (InputStream input = getContentResolver().openInputStream(uri)) {
+                        if (input == null) throw new IOException("Content provider returned no input stream.");
+                        result.append("\n--- FILE ").append(i + 1).append(" ---\n");
+                        result.append(DngMetadataInspector.inspect(input, name));
+                    }
+                } catch (Exception e) {
+                    result.append("\n--- FILE ").append(i + 1).append(" ---\n");
+                    result.append("INSPECTION FAILED: ").append(e.getClass().getSimpleName())
+                            .append(": ").append(e.getMessage()).append("\n");
+                }
+            }
+            String analysis = result.toString();
+            runOnUiThread(() -> {
+                latestReport = latestReport + "\n\n" + analysis;
+                reportView.setText(latestReport);
+                captureStatus.setText("DNG metadata analysis complete — " + files.size() + " file(s).");
+                Toast.makeText(MainActivity.this, "DNG metadata analysis complete.", Toast.LENGTH_SHORT).show();
+            });
+        }, "DngMetadataInspector").start();
+    }
+
+    private String queryDisplayName(Uri uri) {
+        try (Cursor cursor = getContentResolver().query(uri, null, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (index >= 0) return cursor.getString(index);
+            }
+        } catch (Exception ignored) {}
+        return uri.getLastPathSegment() == null ? "selected.dng" : uri.getLastPathSegment();
+    }
+
     private void startDngCapture(int frameCount) {
         if (rawCapture != null) {
             Toast.makeText(this, "A RAW capture sequence is already running.", Toast.LENGTH_SHORT).show();
@@ -220,6 +303,11 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == SELECT_DNG_FILES_REQUEST) {
+            if (resultCode == RESULT_OK && data != null) analyzeDngFiles(data);
+            else captureStatus.setText("DNG analysis selection cancelled.");
+            return;
+        }
         if (requestCode == SELECT_DNG_FOLDER_REQUEST) {
             if (resultCode == RESULT_OK && data != null && data.getData() != null) {
                 dngFolderUri = data.getData();
