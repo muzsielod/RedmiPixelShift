@@ -44,7 +44,7 @@ final class DngFrameRegistration {
                     : usable ? "Translation candidate; verify visually before fusion."
                     : "Low correlation confidence; do not use for fusion.";
             results.add(new FrameResult(i, estimate.dx * SAMPLE_STEP,
-                    estimate.dy * SAMPLE_STEP, estimate.confidence, usable, note));
+                    estimate.dy * SAMPLE_STEP, estimate.confidence, estimate.peakMargin, usable, note));
         }
         return new SequenceResult(ref.width, ref.height, results);
     }
@@ -117,13 +117,25 @@ final class DngFrameRegistration {
         }
         if (!Double.isFinite(best)) throw new IOException("Could not calculate a finite registration correlation.");
         boolean withinSearchRange = Math.abs(bestX) < radius && Math.abs(bestY) < radius;
+        // Ignore the immediate 3x3 neighbourhood around the winning peak. Adjacent
+        // samples belong to the same broad correlation peak; the next-best value
+        // outside it indicates whether another, distinct alignment is competitive.
+        double secondBest = -Double.MAX_VALUE;
+        for (int sy = 0; sy < scores.length; sy++) {
+            for (int sx = 0; sx < scores[sy].length; sx++) {
+                if (Math.abs(sx - (bestX + radius)) <= 1
+                        && Math.abs(sy - (bestY + radius)) <= 1) continue;
+                secondBest = Math.max(secondBest, scores[sy][sx]);
+            }
+        }
+        double peakMargin = best - secondBest;
         double subX = Math.abs(bestX) < radius
                 ? parabolic(scores[bestY + radius][bestX + radius - 1],
                         best, scores[bestY + radius][bestX + radius + 1]) : 0.0;
         double subY = Math.abs(bestY) < radius
                 ? parabolic(scores[bestY + radius - 1][bestX + radius],
                         best, scores[bestY + radius + 1][bestX + radius]) : 0.0;
-        return new Estimate(bestX + subX, bestY + subY, best, withinSearchRange);
+        return new Estimate(bestX + subX, bestY + subY, best, peakMargin, withinSearchRange);
     }
 
     private static double normalizedCorrelation(Plane a, Plane b, int dx, int dy, int margin) {
@@ -173,23 +185,24 @@ final class DngFrameRegistration {
     }
 
     private static final class Estimate {
-        final double dx, dy, confidence;
+        final double dx, dy, confidence, peakMargin;
         final boolean withinSearchRange;
-        Estimate(double dx, double dy, double confidence, boolean withinSearchRange) {
+        Estimate(double dx, double dy, double confidence, double peakMargin, boolean withinSearchRange) {
             this.dx = dx; this.dy = dy; this.confidence = confidence;
-            this.withinSearchRange = withinSearchRange;
+            this.peakMargin = peakMargin; this.withinSearchRange = withinSearchRange;
         }
     }
 
     static final class FrameResult {
         final int index;
-        final double offsetX, offsetY, confidence;
+        final double offsetX, offsetY, confidence, peakMargin;
         final boolean usable;
         final String note;
         FrameResult(int index, double offsetX, double offsetY, double confidence,
-                boolean usable, String note) {
+                double peakMargin, boolean usable, String note) {
             this.index = index; this.offsetX = offsetX; this.offsetY = offsetY;
-            this.confidence = confidence; this.usable = usable; this.note = note;
+            this.confidence = confidence; this.peakMargin = peakMargin;
+            this.usable = usable; this.note = note;
         }
     }
 
@@ -207,15 +220,16 @@ final class DngFrameRegistration {
                     .append("sample grid step=").append(SAMPLE_STEP).append(" sensor pixels.\n")
                     .append("Search range: +/-").append(SEARCH_RADIUS_SAMPLES * SAMPLE_STEP)
                     .append(" sensor pixels; subpixel peak refinement enabled.\n")
-                    .append("Sample grid: ").append(sampledWidth).append("x").append(sampledHeight).append("\n")
+                    .append("Peak margin: best correlation minus best distinct peak outside the immediate 3x3 peak neighbourhood; larger is more distinctive.\\n")
+                    .append("Sample grid: ").append(sampledWidth).append("x").append(sampledHeight).append("\\n")
                     .append("Frame offsets are relative to Frame 1; positive X/Y means the matching content ")
                     .append("appears at a larger coordinate in that frame.\n");
             int usable = 0;
             for (FrameResult frame : frames) {
                 if (frame.usable) usable++;
                 out.append(String.format(Locale.US,
-                        "Frame %02d: offsetX=%+.3f px, offsetY=%+.3f px, correlation=%.4f, %s — %s\n",
-                        frame.index + 1, frame.offsetX, frame.offsetY, frame.confidence,
+                        "Frame %02d: offsetX=%+.3f px, offsetY=%+.3f px, correlation=%.4f, peakMargin=%.4f, %s — %s\\n",
+                        frame.index + 1, frame.offsetX, frame.offsetY, frame.confidence, frame.peakMargin,
                         frame.usable ? "CANDIDATE" : "REJECT", frame.note));
             }
             out.append("Frames accepted as translation candidates: ").append(usable)
