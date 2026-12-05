@@ -5,15 +5,18 @@ import android.graphics.Bitmap;
 import java.io.IOException;
 
 /**
- * Creates an auto-exposed diagnostic RGB preview from a validated CFA mosaic.
+ * Creates a DNG color-managed diagnostic preview.
  *
- * The preview applies DNG AsShotNeutral white balance, a common auto-exposure
- * scale and an sRGB display transfer. Camera color matrices are not yet applied.
- * The underlying CFA samples remain unchanged.
+ * The validated CFA samples are black-subtracted, demosaiced, transformed
+ * through the DNG forward-matrix camera-to-XYZ-D50 path, converted to linear
+ * sRGB, globally exposed, and encoded with the sRGB transfer function.
+ * The source CFA mosaic is never modified.
  */
 final class DngRgbPreviewRenderer {
     private static final int HISTOGRAM_SIZE = 1 << 16;
+    private static final double HISTOGRAM_MAX = 16.0;
     private static final double PREVIEW_WHITE_TARGET = 0.90;
+    private static final double[] SRGB_LUMA = {0.2126, 0.7152, 0.0722};
 
     private DngRgbPreviewRenderer() {}
 
@@ -35,19 +38,8 @@ final class DngRgbPreviewRenderer {
         if (!Double.isFinite(black) || !Double.isFinite(white) || white <= black) {
             throw new IOException("BlackLevel/WhiteLevel cannot define a valid preview range.");
         }
-
-        double[] wbGains = DngWhiteBalance.gainsForPlaneColors(
-                mosaic.planeColors, analysis.asShotNeutral);
-        double autoWhite = percentile995(mosaic, black, wbGains);
-        double displayWhite = Math.min(white - black, autoWhite);
-        if (!Double.isFinite(displayWhite) || displayWhite <= 0) {
-            throw new IOException("The decoded CFA samples do not provide enough signal above BlackLevel after white balance.");
-        }
-        double scale = PREVIEW_WHITE_TARGET / displayWhite;
-        int[][] displayLuts = new int[3][];
-        for (int color = 0; color < 3; color++) {
-            displayLuts[color] = createDisplayLut(black, white, wbGains[color], scale);
-        }
+        DngColorTransform transform = DngColorTransform.create(analysis);
+        double exposureScale = findExposureScale(mosaic, black, white, transform);
 
         Bitmap bitmap;
         try {
@@ -58,13 +50,17 @@ final class DngRgbPreviewRenderer {
 
         try {
             int[] row = new int[width];
+            double[] linear = new double[3];
             DngEdgeAwareDemosaicer.process(mosaic, (y, red, green, blue) -> {
                 for (int x = 0; x < width; x++) {
-                    int r = clampIndex(red[x]);
-                    int g = clampIndex(green[x]);
-                    int b = clampIndex(blue[x]);
-                    row[x] = 0xff000000 | (displayLuts[0][r] << 16)
-                            | (displayLuts[1][g] << 8) | displayLuts[2][b];
+                    double r = normalizeSample(red[x], black, white);
+                    double g = normalizeSample(green[x], black, white);
+                    double b = normalizeSample(blue[x], black, white);
+                    transform.toLinearSrgb(r, g, b, linear);
+                    int sr = encodeSrgb(linear[0] * exposureScale);
+                    int sg = encodeSrgb(linear[1] * exposureScale);
+                    int sb = encodeSrgb(linear[2] * exposureScale);
+                    row[x] = 0xff000000 | (sr << 16) | (sg << 8) | sb;
                 }
                 bitmap.setPixels(row, 0, width, 0, y, width, 1);
             });
@@ -76,47 +72,60 @@ final class DngRgbPreviewRenderer {
         }
     }
 
-    private static double percentile995(DngCfaReconstructor.Mosaic mosaic,
-            double black, double[] wbGains) {
+    private static double findExposureScale(DngCfaReconstructor.Mosaic mosaic,
+            double black, double white, DngColorTransform transform) throws IOException {
         long[] histogram = new long[HISTOGRAM_SIZE];
         long count = 0;
-        for (int y = mosaic.activeTop; y < mosaic.activeBottom; y++) {
-            for (int x = mosaic.activeLeft; x < mosaic.activeRight; x++) {
-                int color = mosaic.cfaColorAt(x, y);
-                double corrected = Math.max(0.0, (mosaic.sampleAt(x, y) - black) * wbGains[color]);
-                int bin = clampIndex(corrected);
-                histogram[bin]++;
-                count++;
-            }
+        double[] linear = new double[3];
+        try {
+            DngEdgeAwareDemosaicer.process(mosaic, (y, red, green, blue) -> {
+                for (int x = 0; x < red.length; x++) {
+                    transform.toLinearSrgb(
+                            normalizeSample(red[x], black, white),
+                            normalizeSample(green[x], black, white),
+                            normalizeSample(blue[x], black, white), linear);
+                    double luminance = SRGB_LUMA[0] * linear[0]
+                            + SRGB_LUMA[1] * linear[1] + SRGB_LUMA[2] * linear[2];
+                    if (!Double.isFinite(luminance) || luminance <= 0) continue;
+                    int bin = (int) Math.min(HISTOGRAM_SIZE - 1,
+                            Math.floor(Math.min(HISTOGRAM_MAX, luminance)
+                                    * (HISTOGRAM_SIZE - 1) / HISTOGRAM_MAX));
+                    histogram[bin]++;
+                }
+            });
+        } catch (IOException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new IOException("Unable to measure exposure after DNG color conversion.", e);
         }
+
+        for (long value : histogram) count += value;
+        if (count == 0) throw new IOException("DNG color conversion produced no positive finite luminance.");
         long rank = Math.max(1L, (long) Math.ceil(count * 0.995));
         long cumulative = 0;
-        for (int value = 0; value < histogram.length; value++) {
-            cumulative += histogram[value];
-            if (cumulative >= rank) return value;
+        int percentile = 0;
+        for (; percentile < histogram.length; percentile++) {
+            cumulative += histogram[percentile];
+            if (cumulative >= rank) break;
         }
-        return HISTOGRAM_SIZE - 1;
+        double whitePoint = percentile * HISTOGRAM_MAX / (HISTOGRAM_SIZE - 1);
+        if (!Double.isFinite(whitePoint) || whitePoint <= 1e-8) {
+            throw new IOException("DNG color conversion produced an unusably dark preview.");
+        }
+        return PREVIEW_WHITE_TARGET / whitePoint;
     }
 
-    private static int[] createDisplayLut(double black, double white,
-            double whiteBalanceGain, double scale) {
-        int[] lut = new int[HISTOGRAM_SIZE];
-        double channelWhite = (white - black) * whiteBalanceGain;
-        for (int value = 0; value < lut.length; value++) {
-            double linear = Math.min(Math.max(0.0, (value - black) * whiteBalanceGain),
-                    channelWhite) * scale;
-            if (linear > 1) linear = 1;
-            double srgb = linear <= 0.0031308
-                    ? 12.92 * linear
-                    : 1.055 * Math.pow(linear, 1.0 / 2.4) - 0.055;
-            lut[value] = (int) Math.round(Math.max(0, Math.min(1, srgb)) * 255.0);
-        }
-        return lut;
+    private static double normalizeSample(double sample, double black, double white) {
+        if (!Double.isFinite(sample)) return 0.0;
+        return Math.max(0.0, Math.min(white - black, sample - black));
     }
 
-    private static int clampIndex(double value) {
-        if (!Double.isFinite(value) || value <= 0) return 0;
-        if (value >= 65535) return 65535;
-        return (int) Math.round(value);
+    private static int encodeSrgb(double linear) {
+        if (!Double.isFinite(linear) || linear <= 0) return 0;
+        if (linear > 1) linear = 1;
+        double encoded = linear <= 0.0031308
+                ? 12.92 * linear
+                : 1.055 * Math.pow(linear, 1.0 / 2.4) - 0.055;
+        return (int) Math.round(Math.max(0.0, Math.min(1.0, encoded)) * 255.0);
     }
 }
