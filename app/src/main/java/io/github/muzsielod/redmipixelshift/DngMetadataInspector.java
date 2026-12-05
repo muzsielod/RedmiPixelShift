@@ -146,10 +146,26 @@ final class DngMetadataInspector {
             append(out, "BlackLevelDeltaH", 50715, ifd);
             append(out, "BlackLevelDeltaV", 50716, ifd);
             append(out, "WhiteLevel", 50717, ifd);
+            append(out, "AnalogBalance", 50727, ifd);
+            append(out, "AsShotNeutral", 50728, ifd);
+            append(out, "AsShotWhiteXY", 50729, ifd);
+            append(out, "BaselineExposure", 50730, ifd);
+            append(out, "ColorMatrix1", 50721, ifd);
+            append(out, "ColorMatrix2", 50722, ifd);
+            append(out, "CameraCalibration1", 50723, ifd);
+            append(out, "CameraCalibration2", 50724, ifd);
+            append(out, "ReductionMatrix1", 50725, ifd);
+            append(out, "ReductionMatrix2", 50726, ifd);
+            append(out, "CalibrationIlluminant1", 50778, ifd);
+            append(out, "CalibrationIlluminant2", 50779, ifd);
+            append(out, "ForwardMatrix1", 50964, ifd);
+            append(out, "ForwardMatrix2", 50965, ifd);
+            append(out, "NoiseProfile", 50978, ifd);
             append(out, "DefaultCropOrigin", 50719, ifd);
             append(out, "DefaultCropSize", 50720, ifd);
             append(out, "ActiveArea", 50829, ifd);
             append(out, "OpcodeList1", 51008, ifd);
+            appendColorMetadataValidation(out, ifd);
             out.append("Pixel data layout: ").append(layoutDescription(ifd)).append('\n');
             if (first(ifd, 259, -1) == 7) {
                 decodeLosslessJpegStrip(out, ifd);
@@ -303,6 +319,77 @@ final class DngMetadataInspector {
             out.append(entry.formatValues()).append('\n');
         }
 
+        private void appendColorMetadataValidation(StringBuilder out, Map<Integer, Entry> ifd) {
+            out.append("DNG color-calibration metadata validation\n");
+            validateRationalTag(out, ifd, "ColorMatrix1", 50721, 10, 9, false, true);
+            validateRationalTag(out, ifd, "ColorMatrix2", 50722, 10, 9, false, true);
+            validateRationalTag(out, ifd, "CameraCalibration1", 50723, 10, 9, false, true);
+            validateRationalTag(out, ifd, "CameraCalibration2", 50724, 10, 9, false, true);
+            validateRationalTag(out, ifd, "ForwardMatrix1", 50964, 10, 9, false, true);
+            validateRationalTag(out, ifd, "ForwardMatrix2", 50965, 10, 9, false, true);
+            validateRationalTag(out, ifd, "AnalogBalance", 50727, 5, 3, true, false);
+            validateRationalTag(out, ifd, "AsShotNeutral", 50728, 5, 3, true, false);
+            validateRationalTag(out, ifd, "AsShotWhiteXY", 50729, 5, 2, true, false);
+            validateRationalTag(out, ifd, "BaselineExposure", 50730, 10, 1, false, false);
+            validateIlluminantTag(out, ifd, "CalibrationIlluminant1", 50778);
+            validateIlluminantTag(out, ifd, "CalibrationIlluminant2", 50779);
+            validateNoiseProfile(out, ifd);
+            boolean hasMatrix1 = ifd.containsKey(50721);
+            boolean hasIlluminant1 = ifd.containsKey(50778);
+            boolean hasMatrix2 = ifd.containsKey(50722);
+            boolean hasIlluminant2 = ifd.containsKey(50779);
+            if (hasMatrix1 != hasIlluminant1) {
+                out.append("Calibration pair 1: INCOMPLETE — ColorMatrix1 and CalibrationIlluminant1 must be interpreted together.\n");
+            }
+            if (hasMatrix2 != hasIlluminant2) {
+                out.append("Calibration pair 2: INCOMPLETE — ColorMatrix2 and CalibrationIlluminant2 must be interpreted together.\n");
+            }
+            out.append("Color rendering: NOT APPLIED — these tags are reported and validated only; no white balance or camera-to-XYZ/sRGB transform is inferred.\n");
+        }
+
+        private void validateRationalTag(StringBuilder out, Map<Integer, Entry> ifd,
+                String name, int tag, int expectedType, int expectedCount,
+                boolean positive, boolean matrix) {
+            Entry entry = ifd.get(tag);
+            if (entry == null) return;
+            double[] values = entry.rationalValues();
+            String validation = matrix
+                    ? DngColorMetadataValidator.validateMatrix3x3(entry.type, entry.count, values)
+                    : DngColorMetadataValidator.validateRationalVector(
+                            entry.type, entry.count, expectedType, expectedCount, values, positive);
+            out.append("  ").append(name).append(": ").append(validation).append('\n');
+        }
+
+        private void validateIlluminantTag(StringBuilder out, Map<Integer, Entry> ifd,
+                String name, int tag) {
+            Entry entry = ifd.get(tag);
+            if (entry == null) return;
+            long value = first(ifd, tag, -1);
+            out.append("  ").append(name).append(": ")
+                    .append(DngColorMetadataValidator.validateIlluminant(entry.type, entry.count, value))
+                    .append('\n');
+        }
+
+        private void validateNoiseProfile(StringBuilder out, Map<Integer, Entry> ifd) {
+            Entry entry = ifd.get(50978);
+            if (entry == null) return;
+            double[] values = entry.doubleValues();
+            String result;
+            if (entry.type != 12) result = "INVALID — expected TIFF DOUBLE type";
+            else if (entry.count < 2 || (entry.count & 1) != 0 || values.length != entry.count) {
+                result = "INVALID — expected an even number of scale/offset values";
+            } else {
+                result = "VALID — " + values.length + " finite, non-negative values";
+                for (double value : values) {
+                    if (!Double.isFinite(value) || value < 0) {
+                        result = "INVALID — values must be finite and non-negative";
+                        break;
+                    }
+                }
+            }
+            out.append("  NoiseProfile: ").append(result).append('\n');
+        }
+
         private String format(long[] values, long count) {
             StringBuilder s = new StringBuilder("[");
             int shown = Math.min(values.length, MAX_VALUES_TO_PRINT);
@@ -417,7 +504,34 @@ final class DngMetadataInspector {
                 }
                 return values;
             }
+            double[] doubleValues() {
+                if (type != 12) return new double[0];
+                int n = (int) Math.min(count, 4096);
+                double[] values = new double[n];
+                for (int i = 0; i < n; i++) {
+                    int p = (int) offset + i * 8;
+                    try {
+                        long first = u32(p);
+                        long second = u32(p + 4);
+                        long bits = littleEndian ? (first | (second << 32)) : ((first << 32) | second);
+                        values[i] = Double.longBitsToDouble(bits);
+                    } catch (IOException e) {
+                        values[i] = Double.NaN;
+                    }
+                }
+                return values;
+            }
             String formatValues() {
+                if (type == 12) {
+                    double[] values = doubleValues();
+                    StringBuilder result = new StringBuilder("[");
+                    for (int i = 0; i < values.length; i++) {
+                        if (i > 0) result.append(", ");
+                        result.append(String.format(java.util.Locale.US, "%.8g", values[i]));
+                    }
+                    if (count > values.length) result.append(", … (").append(count).append(" values)");
+                    return result.append(']').toString();
+                }
                 if (type == 5 || type == 10) {
                     int n = (int) Math.min(count, MAX_VALUES_TO_PRINT);
                     StringBuilder result = new StringBuilder("[");
