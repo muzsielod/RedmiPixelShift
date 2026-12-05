@@ -7,9 +7,9 @@ import java.io.IOException;
 /**
  * Creates an auto-exposed diagnostic RGB preview from a validated CFA mosaic.
  *
- * The preview uses a common exposure scale and an sRGB display transfer only.
- * It deliberately does not apply white balance, camera color matrices or other
- * DNG color-rendering stages. The underlying CFA samples remain unchanged.
+ * The preview applies DNG AsShotNeutral white balance, a common auto-exposure
+ * scale and an sRGB display transfer. Camera color matrices are not yet applied.
+ * The underlying CFA samples remain unchanged.
  */
 final class DngRgbPreviewRenderer {
     private static final int HISTOGRAM_SIZE = 1 << 16;
@@ -36,13 +36,18 @@ final class DngRgbPreviewRenderer {
             throw new IOException("BlackLevel/WhiteLevel cannot define a valid preview range.");
         }
 
-        int autoWhite = percentile995(mosaic);
-        double displayWhite = Math.min(white, autoWhite);
-        if (displayWhite <= black) {
-            throw new IOException("The decoded CFA samples do not provide enough signal above BlackLevel.");
+        double[] wbGains = DngWhiteBalance.gainsForPlaneColors(
+                mosaic.planeColors, analysis.asShotNeutral);
+        double autoWhite = percentile995(mosaic, black, wbGains);
+        double displayWhite = Math.min(white - black, autoWhite);
+        if (!Double.isFinite(displayWhite) || displayWhite <= 0) {
+            throw new IOException("The decoded CFA samples do not provide enough signal above BlackLevel after white balance.");
         }
-        double scale = PREVIEW_WHITE_TARGET / (displayWhite - black);
-        int[] displayLut = createDisplayLut(black, white, scale);
+        double scale = PREVIEW_WHITE_TARGET / displayWhite;
+        int[][] displayLuts = new int[3][];
+        for (int color = 0; color < 3; color++) {
+            displayLuts[color] = createDisplayLut(black, white, wbGains[color], scale);
+        }
 
         Bitmap bitmap;
         try {
@@ -58,8 +63,8 @@ final class DngRgbPreviewRenderer {
                     int r = clampIndex(red[x]);
                     int g = clampIndex(green[x]);
                     int b = clampIndex(blue[x]);
-                    row[x] = 0xff000000 | (displayLut[r] << 16)
-                            | (displayLut[g] << 8) | displayLut[b];
+                    row[x] = 0xff000000 | (displayLuts[0][r] << 16)
+                            | (displayLuts[1][g] << 8) | displayLuts[2][b];
                 }
                 bitmap.setPixels(row, 0, width, 0, y, width, 1);
             });
@@ -71,13 +76,16 @@ final class DngRgbPreviewRenderer {
         }
     }
 
-    private static int percentile995(DngCfaReconstructor.Mosaic mosaic) {
+    private static double percentile995(DngCfaReconstructor.Mosaic mosaic,
+            double black, double[] wbGains) {
         long[] histogram = new long[HISTOGRAM_SIZE];
         long count = 0;
         for (int y = mosaic.activeTop; y < mosaic.activeBottom; y++) {
             for (int x = mosaic.activeLeft; x < mosaic.activeRight; x++) {
-                int value = mosaic.sampleAt(x, y);
-                histogram[value]++;
+                int color = mosaic.cfaColorAt(x, y);
+                double corrected = Math.max(0.0, (mosaic.sampleAt(x, y) - black) * wbGains[color]);
+                int bin = clampIndex(corrected);
+                histogram[bin]++;
                 count++;
             }
         }
@@ -90,11 +98,13 @@ final class DngRgbPreviewRenderer {
         return HISTOGRAM_SIZE - 1;
     }
 
-    private static int[] createDisplayLut(double black, double white, double scale) {
+    private static int[] createDisplayLut(double black, double white,
+            double whiteBalanceGain, double scale) {
         int[] lut = new int[HISTOGRAM_SIZE];
+        double channelWhite = (white - black) * whiteBalanceGain;
         for (int value = 0; value < lut.length; value++) {
-            double linear = (Math.min(value, white) - black) * scale;
-            if (linear < 0) linear = 0;
+            double linear = Math.min(Math.max(0.0, (value - black) * whiteBalanceGain),
+                    channelWhite) * scale;
             if (linear > 1) linear = 1;
             double srgb = linear <= 0.0031308
                     ? 12.92 * linear
