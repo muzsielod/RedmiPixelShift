@@ -9,9 +9,9 @@ import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureFailure;
 import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.DngCreator;
 import android.hardware.camera2.TotalCaptureResult;
 import android.hardware.camera2.params.StreamConfigurationMap;
-import android.media.DngCreator;
 import android.media.Image;
 import android.media.ImageReader;
 import android.net.Uri;
@@ -343,7 +343,7 @@ final class RawDngCapture {
     }
 
     private boolean supports(CaptureRequest.Key<?> key) {
-        List<CaptureRequest.Key<?>> keys = characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_REQUEST_KEYS);
+        List<CaptureRequest.Key<?>> keys = characteristics.getAvailableCaptureRequestKeys();
         return keys != null && keys.contains(key);
     }
 
