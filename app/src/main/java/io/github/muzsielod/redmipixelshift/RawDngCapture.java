@@ -87,7 +87,7 @@ final class RawDngCapture {
         }
         requestedFrames = frameCount;
         filePrefix = "RedmiPixelShift_" +
-                new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+                new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date());
         cameraThread = new HandlerThread("RedmiPixelShift-Camera");
         cameraThread.start();
         cameraHandler = new Handler(cameraThread.getLooper());
@@ -164,6 +164,10 @@ final class RawDngCapture {
                                 }
                                 if (supports(CaptureRequest.CONTROL_AWB_MODE)) {
                                     requestBuilder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO);
+                                }
+                                if (supports(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE)) {
+                                    requestBuilder.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE,
+                                            CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE_ON);
                                 }
                                 int[] oisModes = characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION);
                                 if (contains(oisModes, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF)
@@ -271,7 +275,6 @@ final class RawDngCapture {
                     }
                 });
             } catch (Exception e) {
-                image.close();
                 mainHandler.post(() -> fail("DNG frame " + frameNumber + " could not be saved: " + describe(e)));
             }
         });
@@ -283,6 +286,7 @@ final class RawDngCapture {
             Long exposure = meteringResult.get(android.hardware.camera2.CaptureResult.SENSOR_EXPOSURE_TIME);
             Integer iso = meteringResult.get(android.hardware.camera2.CaptureResult.SENSOR_SENSITIVITY);
             if (manualSensor && exposure != null && iso != null
+                    && supports(CaptureRequest.CONTROL_AE_MODE)
                     && supports(CaptureRequest.SENSOR_EXPOSURE_TIME)
                     && supports(CaptureRequest.SENSOR_SENSITIVITY)) {
                 requestBuilder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF);
@@ -313,15 +317,23 @@ final class RawDngCapture {
 
     private void writeDng(String filename, TotalCaptureResult result, Image image) throws Exception {
         ContentResolver resolver = activity.getContentResolver();
-        String documentId = DocumentsContract.getTreeDocumentId(treeUri);
-        Uri parent = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId);
-        Uri file = DocumentsContract.createDocument(resolver, parent, "image/x-adobe-dng", filename);
-        if (file == null) throw new IllegalStateException("The selected folder provider did not create a DNG file.");
-        try (OutputStream output = resolver.openOutputStream(file, "w");
-             DngCreator creator = new DngCreator(characteristics, result)) {
-            if (output == null) throw new IllegalStateException("Could not open the new DNG file for writing.");
-            creator.writeImage(output, image);
-            output.flush();
+        Uri file = null;
+        try {
+            String documentId = DocumentsContract.getTreeDocumentId(treeUri);
+            Uri parent = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId);
+            file = DocumentsContract.createDocument(resolver, parent, "image/x-adobe-dng", filename);
+            if (file == null) throw new IllegalStateException("The selected folder provider did not create a DNG file.");
+            try (OutputStream output = resolver.openOutputStream(file, "w");
+                 DngCreator creator = new DngCreator(characteristics, result)) {
+                if (output == null) throw new IllegalStateException("Could not open the new DNG file for writing.");
+                creator.writeImage(output, image);
+                output.flush();
+            }
+        } catch (Exception e) {
+            if (file != null) {
+                try { DocumentsContract.deleteDocument(resolver, file); } catch (Exception ignored) {}
+            }
+            throw e;
         } finally {
             image.close();
         }
