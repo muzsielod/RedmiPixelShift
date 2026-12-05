@@ -411,7 +411,9 @@ final class RawDngCapture {
 
     private void postStatus(String message) {
         mainHandler.post(() -> {
-            if (!activity.isFinishing() && !activity.isDestroyed()) postStatus(message);
+            if (!activity.isFinishing() && !activity.isDestroyed()) {
+                listener.onStatus(message);
+            }
         });
     }
 
