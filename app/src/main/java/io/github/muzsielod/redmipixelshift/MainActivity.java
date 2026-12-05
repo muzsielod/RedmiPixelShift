@@ -46,6 +46,7 @@ public final class MainActivity extends Activity {
         buildUi();
         String savedFolder = getPreferences(MODE_PRIVATE).getString("dng_folder_uri", null);
         if (savedFolder != null) dngFolderUri = Uri.parse(savedFolder);
+        captureStatus.setText(dngFolderUri == null ? "DNG folder: not selected" : "DNG folder: selected");
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             refreshReport();
         } else {
@@ -190,20 +191,20 @@ public final class MainActivity extends Activity {
                 captureStatus.setText(message);
             }
             @Override public void onProgress(int completed, int requested, String detail) {
-                captureStatus.setText("Saved " + completed + "/" + requested + " DNG files\\n" + detail);
+                captureStatus.setText("Saved " + completed + "/" + requested + " DNG files\n" + detail);
             }
             @Override public void onComplete(List<String> diagnostics) {
                 StringBuilder summary = new StringBuilder("CAPTURE COMPLETE — ")
                         .append(diagnostics.size()).append(" DNG files saved.");
-                for (String line : diagnostics) summary.append("\\n").append(line);
+                for (String line : diagnostics) summary.append("\n").append(line);
                 captureStatus.setText("Capture complete — " + diagnostics.size() + " DNG files saved.");
-                latestReport = latestReport + "\\n\\nRAW / DNG CAPTURE VALIDATION\\n" + summary;
+                latestReport = latestReport + "\n\nRAW / DNG CAPTURE VALIDATION\n" + summary;
                 reportView.setText(latestReport);
                 rawCapture = null;
                 Toast.makeText(MainActivity.this, diagnostics.size() + " DNG frames saved.", Toast.LENGTH_LONG).show();
             }
             @Override public void onError(String message) {
-                captureStatus.setText("CAPTURE FAILED\\n" + message);
+                captureStatus.setText("CAPTURE FAILED\n" + message);
                 rawCapture = null;
                 Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
             }
