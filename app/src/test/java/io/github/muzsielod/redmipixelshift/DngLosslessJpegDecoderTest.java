@@ -23,7 +23,9 @@ public class DngLosslessJpegDecoderTest {
     @Test public void rejectsUnknownScanComponentId() {
         byte[] jpeg=twoComponentJpeg(1);
         // SOS starts after SOI + DHT + SOF3. Change first SOS component ID to 9.
-        int sos=find(jpeg,0xff,0xda);
+        int sos=58; // Fixed by the synthetic fixture's exact segment lengths.
+        assertEquals(255,jpeg[sos]&255);
+        assertEquals(0xda,jpeg[sos+1]&255);
         jpeg[sos+5]=9;
         assertThrows(IOException.class,()->DngLosslessJpegDecoder.decode(jpeg,0,jpeg.length));
     }
