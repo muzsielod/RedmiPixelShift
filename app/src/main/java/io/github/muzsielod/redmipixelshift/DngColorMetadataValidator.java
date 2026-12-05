@@ -42,12 +42,19 @@ final class DngColorMetadataValidator {
     static String validateIlluminant(int actualType, long actualCount, long value) {
         if (actualType != 3) return "INVALID — expected TIFF SHORT type 3";
         if (actualCount != 1) return "INVALID — expected exactly one value";
-        if (value < 0 || value > 24) return "UNRECOGNIZED — illuminant code " + value;
-        return "VALID — illuminant code " + value;
+        switch ((int) value) {
+            case 0: case 1: case 2: case 3: case 4:
+            case 9: case 10: case 11: case 12: case 13: case 14: case 15:
+            case 17: case 18: case 19: case 20: case 21: case 22: case 23: case 24:
+                return "VALID — illuminant code " + value;
+            default:
+                return "UNRECOGNIZED — illuminant code " + value;
+        }
     }
 
     static String validateNoiseProfile(int actualType, long actualCount, double[] values) {
         if (actualType != 12) return "INVALID — expected TIFF DOUBLE type 12";
+        if (actualCount > 4096) return "NOT EVALUATED — NoiseProfile exceeds the 4096-value inspection cap";
         if (actualCount < 2 || (actualCount & 1) != 0
                 || values == null || values.length != actualCount) {
             return "INVALID — expected an even number of scale/offset values";
