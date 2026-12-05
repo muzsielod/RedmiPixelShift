@@ -101,22 +101,22 @@ final class DngMetadataInspector {
 
         String report(String name, int size) {
             StringBuilder out = new StringBuilder();
-            out.append("DNG FILE: ").append(name).append('\\n');
-            out.append("Container: classic TIFF, ").append(littleEndian ? "little-endian" : "big-endian").append('\\n');
-            out.append("File size: ").append(size).append(" bytes\\n");
-            out.append("Primary IFD offset: ").append(firstIfd).append('\\n');
+            out.append("DNG FILE: ").append(name).append('\n');
+            out.append("Container: classic TIFF, ").append(littleEndian ? "little-endian" : "big-endian").append('\n');
+            out.append("File size: ").append(size).append(" bytes\n");
+            out.append("Primary IFD offset: ").append(firstIfd).append('\n');
             appendIfd(out, "PRIMARY IFD", primary);
-            out.append("SubIFDs: ").append(subIfdOffsets.isEmpty() ? "none" : subIfdOffsets.toString()).append('\\n');
+            out.append("SubIFDs: ").append(subIfdOffsets.isEmpty() ? "none" : subIfdOffsets.toString()).append('\n');
             for (int i = 0; i < subIfds.size(); i++) {
-                out.append("\\n--- SUBIFD ").append(i + 1).append(" @ ").append(subIfdOffsets.get(i)).append(" ---\\n");
+                out.append("\n--- SUBIFD ").append(i + 1).append(" @ ").append(subIfdOffsets.get(i)).append(" ---\n");
                 appendIfd(out, "RAW/SUBIFD " + (i + 1), subIfds.get(i));
             }
-            out.append("RAW decode status: metadata only; pixel samples have NOT been decoded.\\n");
+            out.append("RAW decode status: metadata only; pixel samples have NOT been decoded.\n");
             return out.toString();
         }
 
         private void appendIfd(StringBuilder out, String section, Map<Integer, Entry> ifd) {
-            out.append(section).append('\\n');
+            out.append(section).append('\n');
             append(out, "ImageWidth", 256, ifd);
             append(out, "ImageLength", 257, ifd);
             append(out, "BitsPerSample", 258, ifd);
@@ -146,7 +146,7 @@ final class DngMetadataInspector {
             append(out, "DefaultCropSize", 50720, ifd);
             append(out, "ActiveArea", 50829, ifd);
             append(out, "OpcodeList1", 51008, ifd);
-            out.append("Pixel data layout: ").append(layoutDescription(ifd)).append('\\n');
+            out.append("Pixel data layout: ").append(layoutDescription(ifd)).append('\n');
         }
 
         private String layoutDescription(Map<Integer, Entry> ifd) {
