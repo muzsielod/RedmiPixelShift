@@ -59,7 +59,9 @@ final class DngLosslessJpegDecoder {
         int initial=1<<(effective-1), mask=(1<<effective)-1;
         BitReader bits=new BitReader(data,p,end);
         int[] previous=new int[frame.components], current=new int[frame.components];
-        int restartNumber=0, mcu=0;
+        int[] previousLeft=new int[frame.components];
+        Arrays.fill(previous,initial); Arrays.fill(current,initial); Arrays.fill(previousLeft,initial);
+        int restartNumber=0, mcu=0; boolean restartFirst=false;
         for(int y=0;y<frame.height;y++) {
             Arrays.fill(previous,initial);
             for(int x=0;x<frame.width;x++) {
@@ -74,24 +76,26 @@ final class DngLosslessJpegDecoder {
                     if(category>effective) throw new IOException("Difference category exceeds sample precision.");
                     int diff=category==0?0:receiveExtend(bits,category);
                     int predictor;
-                    if(x==0 && y==0) predictor=initial;
+                    if(restartFirst) predictor=initial;
+                    else if(x==0 && y==0) predictor=initial;
                     else if(y==0) predictor=current[c];
                     else if(x==0) predictor=previous[c];
                     else {
                         // JPEG lossless predictors: 1=Ra, 2=Rb, 3=Rc,
                         // 4=Ra+Rb-Rc, 5=Ra+((Rb-Rc)>>1),
                         // 6=Rb+((Ra-Rc)>>1), 7=(Ra+Rb)/2.
-                        int ra=current[c], rb=previous[c];
-                        // For predictor 1 the upper-left sample is immaterial.
-                        predictor=scan.predictor==1?ra:predict(scan.predictor,ra,rb,previous[c]);
+                        predictor=predict(scan.predictor,current[c],previous[c],previousLeft[c]);
                     }
                     int reconstructed=(predictor+diff)&mask;
                     current[c]=reconstructed;
                     output[((y*frame.width+x)*frame.components)+s]=(short)(reconstructed<<scan.pointTransform);
+                    previousLeft[c]=previous[c];
                 }
+                restartFirst=false;
                 mcu++;
             }
             int[] swap=previous; previous=current; current=swap;
+            Arrays.fill(previousLeft,initial);
         }
         return new Decoded(frame.width,frame.height,frame.components,precision,scan.pointTransform,output);
     }
@@ -119,7 +123,7 @@ final class DngLosslessJpegDecoder {
         if(b-a<4) throw new IOException("Truncated SOS.");
         Scan s=new Scan(); int n=u8(d,a); if(n<1||b-a!=1+2*n+3) throw new IOException("Invalid SOS header.");
         s.components=n; s.frameIndex=new int[n]; s.dc=new int[n]; int q=a+1;
-        for(int i=0;i<n;i++,q+=2) { int id=u8(d,q), found=-1; s.dc[i]=u8(d,q+1)>>>4; for(int j=0;j<4;j++) if(j<4) { /* resolved after SOF3 below */ } s.frameIndex[i]=id; }
+        for(int i=0;i<n;i++,q+=2) { int id=u8(d,q); s.dc[i]=u8(d,q+1)>>>4; s.frameIndex[i]=id; }
         s.predictor=u8(d,q++); int se=u8(d,q++), approx=u8(d,q);
         if(se!=0||(approx>>>4)!=0||s.predictor<1||s.predictor>7) throw new IOException("Unsupported lossless scan parameters.");
         s.pointTransform=approx&15;
