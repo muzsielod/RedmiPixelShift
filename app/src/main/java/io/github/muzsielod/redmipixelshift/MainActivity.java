@@ -276,12 +276,12 @@ public final class MainActivity extends Activity {
                 bitmap = DngRgbPreviewRenderer.render(analysis);
                 Bitmap completed = bitmap;
                 String report = analysis.report
-                        + "\\nRGB PREVIEW: " + completed.getWidth() + "x" + completed.getHeight()
-                        + " DNG color-managed RGB.\\n"
+                        + "\nRGB PREVIEW: " + completed.getWidth() + "x" + completed.getHeight()
+                        + " DNG color-managed RGB.\n"
                         + "DNG dual-illuminant ForwardMatrix -> XYZ D50 -> linear sRGB; "
-                        + "global 99.5th-percentile exposure target=0.35 linear; sRGB transfer applied.\\n"
+                        + "global 99.5th-percentile exposure target=0.35 linear; sRGB transfer applied.\n"
                         + "Black-level subtraction and edge-aware demosaicing applied. "
-                        + "Original CFA samples remain unchanged.\\n";
+                        + "Original CFA samples remain unchanged.\n";
                 runOnUiThread(() -> {
                     Bitmap previous = latestPreview;
                     latestPreview = completed;
@@ -328,8 +328,8 @@ public final class MainActivity extends Activity {
         final List<Uri> files = new ArrayList<>(selected);
         captureStatus.setText("Inspecting and registering " + files.size() + " DNG file(s)…");
         new Thread(() -> {
-            StringBuilder result = new StringBuilder("DNG METADATA ANALYSIS\\n");
-            result.append("Selected files: ").append(files.size()).append("\\n");
+            StringBuilder result = new StringBuilder("DNG METADATA ANALYSIS\n");
+            result.append("Selected files: ").append(files.size()).append("\n");
             List<DngCfaReconstructor.Mosaic> mosaics = new ArrayList<>();
             int failed = 0;
             for (int i = 0; i < files.size(); i++) {
@@ -341,37 +341,37 @@ public final class MainActivity extends Activity {
                         if (input == null) throw new IOException("Content provider returned no input stream.");
                         frameAnalysis = DngMetadataInspector.analyze(input, name);
                     }
-                    result.append("\\n--- FILE ").append(i + 1).append(" ---\\n");
+                    result.append("\n--- FILE ").append(i + 1).append(" ---\n");
                     result.append(frameAnalysis.report);
                     if (frameAnalysis.mosaic == null) {
                         failed++;
-                        result.append("REGISTRATION INPUT: unavailable — no validated CFA mosaic.\\n");
+                        result.append("REGISTRATION INPUT: unavailable — no validated CFA mosaic.\n");
                     } else {
                         mosaics.add(frameAnalysis.mosaic);
                     }
                 } catch (Exception e) {
                     failed++;
-                    result.append("\\n--- FILE ").append(i + 1).append(" ---\\n");
+                    result.append("\n--- FILE ").append(i + 1).append(" ---\n");
                     result.append("INSPECTION FAILED: ").append(e.getClass().getSimpleName())
-                            .append(": ").append(e.getMessage()).append("\\n");
+                            .append(": ").append(e.getMessage()).append("\n");
                 }
             }
-            result.append("\\nREGISTRATION INPUT SUMMARY: ").append(mosaics.size())
-                    .append(" usable CFA mosaic(s), ").append(failed).append(" failed/unavailable file(s).\\n");
+            result.append("\nREGISTRATION INPUT SUMMARY: ").append(mosaics.size())
+                    .append(" usable CFA mosaic(s), ").append(failed).append(" failed/unavailable file(s).\n");
             if (mosaics.size() >= 2 && failed == 0) {
                 try {
-                    result.append("\\n").append(DngFrameRegistration.analyze(mosaics).report());
+                    result.append("\n").append(DngFrameRegistration.analyze(mosaics).report());
                 } catch (Exception e) {
-                    result.append("\\nMULTI-FRAME REGISTRATION: NOT COMPLETED — ")
+                    result.append("\nMULTI-FRAME REGISTRATION: NOT COMPLETED — ")
                             .append(e.getClass().getSimpleName()).append(": ")
-                            .append(e.getMessage()).append("\\n");
+                            .append(e.getMessage()).append("\n");
                 }
             } else {
-                result.append("MULTI-FRAME REGISTRATION: NOT RUN — select at least two valid, compatible DNG frames.\\n");
+                result.append("MULTI-FRAME REGISTRATION: NOT RUN — select at least two valid, compatible DNG frames.\n");
             }
             String analysis = result.toString();
             runOnUiThread(() -> {
-                latestReport = latestReport + "\\n\\n" + analysis;
+                latestReport = latestReport + "\n\n" + analysis;
                 reportView.setText(latestReport);
                 captureStatus.setText("DNG metadata and registration analysis complete — " + files.size() + " file(s).");
                 Toast.makeText(MainActivity.this, "DNG registration analysis complete.", Toast.LENGTH_SHORT).show();
