@@ -165,7 +165,7 @@ final class DngMetadataInspector {
             Entry entry = ifd.get(tag);
             out.append(label).append(": ");
             if (entry == null) {
-                out.append("not present in primary IFD\n");
+                out.append("not present in this IFD\n");
                 return;
             }
             if (entry.type == 2) {
