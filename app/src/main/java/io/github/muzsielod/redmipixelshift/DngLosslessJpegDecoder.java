@@ -63,12 +63,12 @@ final class DngLosslessJpegDecoder {
         Arrays.fill(previous,initial); Arrays.fill(current,initial); Arrays.fill(previousLeft,initial);
         int restartNumber=0, mcu=0; boolean restartFirst=false;
         for(int y=0;y<frame.height;y++) {
-            Arrays.fill(previous,initial);
             for(int x=0;x<frame.width;x++) {
                 if(restartInterval>0 && mcu>0 && mcu%restartInterval==0) {
                     bits.consumeRestart(0xd0+(restartNumber++&7));
                     Arrays.fill(previous,initial);
                     Arrays.fill(current,initial);
+                    Arrays.fill(previousLeft,initial);
                 }
                 for(int s=0;s<scan.components;s++) {
                     int c=scan.frameIndex[s];
