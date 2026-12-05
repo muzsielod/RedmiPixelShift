@@ -64,6 +64,28 @@ public class DngLosslessJpegDecoderTest {
     }
 
     @Test
+    public void preservesSosOrderWhenFrameComponentIdsAreReversed() throws Exception {
+        byte[] jpeg = encodeTwoComponentJpeg(new int[]{123, 456}, 1, 1);
+        int sos = -1;
+        for (int i = 0; i < jpeg.length - 1; i++) {
+            if ((jpeg[i] & 255) == 0xff && (jpeg[i + 1] & 255) == 0xda) {
+                sos = i;
+                break;
+            }
+        }
+        if (sos < 0) throw new AssertionError("SOS marker not found");
+        // Swap the SOS component IDs while leaving the entropy scan order intact.
+        int firstId = jpeg[sos + 5] & 255;
+        jpeg[sos + 5] = jpeg[sos + 7];
+        jpeg[sos + 7] = (byte) firstId;
+
+        DngLosslessJpegDecoder.Decoded decoded =
+                DngLosslessJpegDecoder.decode(jpeg, 0, jpeg.length);
+        assertEquals(123, decoded.unsignedSample(0, 0, 0));
+        assertEquals(456, decoded.unsignedSample(0, 0, 1));
+    }
+
+    @Test
     public void rejectsUnknownScanComponentId() {
         byte[] jpeg = twoComponentJpeg(1);
         // SOS starts after SOI + DHT + SOF3. Change first SOS component ID to 9.

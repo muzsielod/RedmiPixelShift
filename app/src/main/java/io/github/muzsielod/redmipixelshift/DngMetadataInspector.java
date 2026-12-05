@@ -111,8 +111,8 @@ final class DngMetadataInspector {
                 out.append("\n--- SUBIFD ").append(i + 1).append(" @ ").append(subIfdOffsets.get(i)).append(" ---\n");
                 appendIfd(out, "RAW/SUBIFD " + (i + 1), subIfds.get(i));
             }
-            out.append("RAW decode scope: supported lossless-JPEG strips are decoded for validation only.\n");
-            out.append("CFA reconstruction/demosaicing: NOT performed.\n");
+            out.append("RAW decode scope: supported lossless-JPEG strips are decoded; supported row-interleaved CFA layouts are reconstructed.\n");
+            out.append("Demosaicing: NOT performed.\n");
             return out.toString();
         }
 
@@ -187,7 +187,7 @@ final class DngMetadataInspector {
                         .append(", precision=").append(decoded.precision).append(" bit")
                         .append(", pointTransform=").append(decoded.pointTransform).append('\n');
                 out.append("Decoded samples: ").append(sampleCount)
-                        .append(" (component-interleaved; not yet mapped to the DNG CFA raster).\n");
+                        .append(" (interleaved in JPEG SOS scan order).\n");
                 Double blackLevel = uniformBlackLevel(ifd);
                 Entry whiteLevelEntry = ifd.get(50717);
                 long whiteValue = first(ifd, 50717, -1);
@@ -203,19 +203,55 @@ final class DngMetadataInspector {
                             .append(String.format(java.util.Locale.US, "%.3f", blackLevel))
                             .append(", WhiteLevel=")
                             .append(String.format(java.util.Locale.US, "%.3f", whiteLevel))
-                            .append("; component samples remain unmapped to CFA sites.\n");
+                            .append("; uniform levels permit the aggregate threshold checks below.\n");
                 }
                 for (int component = 0; component < decoded.components; component++) {
                     DngRawSampleStatistics.appendComponent(out, decoded, component,
                             blackLevel, whiteLevel, thresholdsComparable);
                 }
-                long ifdWidth = first(ifd, 256, -1);
-                long ifdHeight = first(ifd, 257, -1);
-                if (ifdWidth > 0 && ifdHeight > 0
-                        && (ifdWidth != decoded.width || ifdHeight != decoded.height)) {
-                    out.append("Dimension note: TIFF IFD is ").append(ifdWidth).append('x').append(ifdHeight)
-                            .append("; SOF3 stream is ").append(decoded.width).append('x').append(decoded.height)
-                            .append(". No raster/CFA mapping has been inferred.\n");
+
+                try {
+                    DngCfaReconstructor.Mosaic mosaic = DngCfaReconstructor.reconstruct(
+                            decoded,
+                            checkedInt(first(ifd, 256, -1), "ImageWidth"),
+                            checkedInt(first(ifd, 257, -1), "ImageLength"),
+                            singleInt(ifd, 258, -1, "BitsPerSample"),
+                            singleInt(ifd, 277, 1, "SamplesPerPixel"),
+                            singleInt(ifd, 262, -1, "PhotometricInterpretation"),
+                            singleInt(ifd, 50711, 1, "CFALayout"),
+                            values(ifd, 33421), values(ifd, 33422),
+                            values(ifd, 50710), values(ifd, 50829));
+                    out.append("CFA raster reconstruction: SUCCESS — ")
+                            .append(mosaic.width).append('x').append(mosaic.height)
+                            .append(" single-sample mosaic; row-interleaved SOF3 mapping ")
+                            .append(decoded.width).append('x').append(decoded.height)
+                            .append('x').append(decoded.components).append(" -> ")
+                            .append(mosaic.width).append('x').append(mosaic.height).append(".\n");
+                    out.append("CFA repeat pattern: ").append(mosaic.repeatRows).append('x')
+                            .append(mosaic.repeatCols).append(", values=")
+                            .append(java.util.Arrays.toString(mosaic.cfaPattern))
+                            .append(", CFAPlaneColor=").append(java.util.Arrays.toString(mosaic.planeColors))
+                            .append("; origin is ActiveArea top-left (")
+                            .append(mosaic.activeTop).append(',').append(mosaic.activeLeft).append(").\n");
+                    out.append("CFA active area: top=").append(mosaic.activeTop)
+                            .append(", left=").append(mosaic.activeLeft)
+                            .append(", bottom=").append(mosaic.activeBottom)
+                            .append(", right=").append(mosaic.activeRight)
+                            .append(" (bottom/right exclusive).\n");
+                    long orientation = first(ifd, 274, 1);
+                    if (orientation < 1 || orientation > 8) {
+                        out.append("Orientation handling: value ").append(orientation)
+                                .append(" is outside TIFF/DNG values 1..8; no transform applied, stored raster coordinates retained.\n");
+                    } else {
+                        out.append("Orientation handling: tag=").append(orientation)
+                                .append("; no transform applied, stored raster coordinates retained.\n");
+                    }
+                    DngCfaReconstructor.appendPlaneStatistics(out, mosaic,
+                            blackLevel, whiteLevel, thresholdsComparable);
+                } catch (IOException e) {
+                    out.append("CFA raster reconstruction: NOT SUPPORTED — ")
+                            .append(e.getMessage() == null ? "CFA layout validation failed" : e.getMessage())
+                            .append(".\n");
                 }
             } catch (IOException e) {
                 out.append("RAW decode status: FAILED — ")
@@ -283,6 +319,28 @@ final class DngMetadataInspector {
             if (e == null || e.count == 0) return fallback;
             long[] values = e.values();
             return values.length == 0 ? fallback : values[0];
+        }
+
+        private long[] values(Map<Integer, Entry> ifd, int tag) {
+            Entry entry = ifd.get(tag);
+            return entry == null ? new long[0] : entry.values();
+        }
+
+        private int checkedInt(long value, String tagName) throws IOException {
+            if (value < 0 || value > Integer.MAX_VALUE) {
+                throw new IOException("Invalid or missing " + tagName + " tag value.");
+            }
+            return (int) value;
+        }
+
+        private int singleInt(Map<Integer, Entry> ifd, int tag, int fallback,
+                String tagName) throws IOException {
+            Entry entry = ifd.get(tag);
+            if (entry == null) return fallback;
+            if (entry.count != 1) {
+                throw new IOException(tagName + " must contain exactly one value.");
+            }
+            return checkedInt(first(ifd, tag, -1), tagName);
         }
 
         private int typeSize(int type) {
