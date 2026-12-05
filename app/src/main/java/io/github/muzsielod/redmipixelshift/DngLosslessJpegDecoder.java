@@ -77,6 +77,7 @@ final class DngLosslessJpegDecoder {
                     Arrays.fill(previous,initial);
                     Arrays.fill(current,initial);
                     Arrays.fill(previousLeft,initial);
+                    restartFirst=true;
                 }
                 for(int s=0;s<scan.components;s++) {
                     int c=scan.frameIndex[s];
@@ -96,14 +97,13 @@ final class DngLosslessJpegDecoder {
                     }
                     int reconstructed=(predictor+diff)&mask;
                     current[c]=reconstructed;
-                    output[((y*frame.width+x)*frame.components)+s]=(short)(reconstructed<<scan.pointTransform);
+                    output[((y*frame.width+x)*frame.components)+c]=(short)(reconstructed<<scan.pointTransform);
                     previousLeft[c]=previous[c];
                 }
                 restartFirst=false;
                 mcu++;
             }
             int[] swap=previous; previous=current; current=swap;
-            Arrays.fill(previousLeft,initial);
         }
         return new Decoded(frame.width,frame.height,frame.components,precision,scan.pointTransform,output);
     }
@@ -131,7 +131,7 @@ final class DngLosslessJpegDecoder {
         if(b-a<4) throw new IOException("Truncated SOS.");
         Scan s=new Scan(); int n=u8(d,a); if(n<1||b-a!=1+2*n+3) throw new IOException("Invalid SOS header.");
         s.components=n; s.frameIndex=new int[n]; s.dc=new int[n]; int q=a+1;
-        for(int i=0;i<n;i++,q+=2) { int id=u8(d,q); s.dc[i]=u8(d,q+1)>>>4; s.frameIndex[i]=id; }
+        for(int i=0;i<n;i++,q+=2) { int id=u8(d,q), selector=u8(d,q+1); s.dc[i]=selector>>>4; if((selector&15)!=0) throw new IOException("Lossless JPEG SOS AC selector must be zero."); s.frameIndex[i]=id; }
         s.predictor=u8(d,q++); int se=u8(d,q++), approx=u8(d,q);
         if(se!=0||(approx>>>4)!=0||s.predictor<1||s.predictor>7) throw new IOException("Unsupported lossless scan parameters.");
         s.pointTransform=approx&15;
