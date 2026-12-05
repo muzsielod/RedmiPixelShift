@@ -196,7 +196,9 @@ public final class MainActivity extends Activity {
                 StringBuilder summary = new StringBuilder("CAPTURE COMPLETE — ")
                         .append(diagnostics.size()).append(" DNG files saved.");
                 for (String line : diagnostics) summary.append("\\n").append(line);
-                captureStatus.setText(summary.toString());
+                captureStatus.setText("Capture complete — " + diagnostics.size() + " DNG files saved.");
+                latestReport = latestReport + "\\n\\nRAW / DNG CAPTURE VALIDATION\\n" + summary;
+                reportView.setText(latestReport);
                 rawCapture = null;
                 Toast.makeText(MainActivity.this, diagnostics.size() + " DNG frames saved.", Toast.LENGTH_LONG).show();
             }
