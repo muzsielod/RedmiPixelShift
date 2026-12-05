@@ -12,7 +12,7 @@ An offline Android camera research project for multi-frame super-resolution on t
 
 ## Current development stage
 
-**Current stage — RAW/DNG validation and CFA raster reconstruction.** The app probes Camera2 capabilities, captures DNG sequences, decodes supported lossless-JPEG RAW strips, validates SOF3 sample statistics, and reconstructs the stored CFA mosaic when the compressed-frame geometry and DNG CFA tags provide an unambiguous row-interleaved mapping. Demosaicing, alignment and multi-frame fusion are not implemented yet.
+**Current stage — RAW/DNG validation, CFA reconstruction and color-metadata inspection.** The app probes Camera2 capabilities, captures DNG sequences, decodes supported lossless-JPEG RAW strips, validates SOF3 sample statistics, reconstructs the stored CFA mosaic when geometry and CFA tags provide an unambiguous row-interleaved mapping, and reports/validates DNG color-calibration metadata. Color rendering, demosaicing, alignment and multi-frame fusion are not implemented yet.
 
 No claim of true mechanical sensor-shift support is made. Android's standard OIS control stabilizes motion; it does not expose a command to move the sensor by a calibrated fraction of a pixel.
 
