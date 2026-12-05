@@ -45,6 +45,12 @@ final class DngColorTransform {
         double kelvin = 5000.0;
         double[] neutral = a.asShotNeutral.clone();
         double[] analog = a.analogBalance.clone();
+        for (double v : neutral) {
+            if (v <= 0) throw new IOException("AsShotNeutral must contain positive camera-neutral values.");
+        }
+        for (double v : analog) {
+            if (v <= 0) throw new IOException("AnalogBalance must contain positive gains.");
+        }
         double[][] cm1 = matrix(a.colorMatrix1), cm2 = matrix(a.colorMatrix2);
         double[][] cc1 = matrix(a.cameraCalibration1), cc2 = matrix(a.cameraCalibration2);
         double[][] fm1 = matrix(a.forwardMatrix1), fm2 = matrix(a.forwardMatrix2);
@@ -120,6 +126,7 @@ final class DngColorTransform {
             case 13: return 5000.0; // Day white fluorescent
             case 14: return 4200.0; // Cool white fluorescent
             case 15: return 3500.0; // White fluorescent
+            case 16: return 3000.0; // Warm white fluorescent
             case 17: return 2856.0; // Standard light A
             case 18: return 4874.0; // Standard light B
             case 19: return 6774.0; // Standard light C
