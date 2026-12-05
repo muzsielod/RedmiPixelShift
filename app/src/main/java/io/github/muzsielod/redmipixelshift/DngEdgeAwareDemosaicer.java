@@ -30,11 +30,11 @@ final class DngEdgeAwareDemosaicer {
                 double center = sample(mosaic, x, y);
                 if (color == 0) {
                     red[outputX] = center;
-                    green[outputX] = edgeDirected(mosaic, x, y, 0);
+                    green[outputX] = edgeDirected(mosaic, x, y);
                     blue[outputX] = diagonal(mosaic, x, y);
                 } else if (color == 2) {
                     blue[outputX] = center;
-                    green[outputX] = edgeDirected(mosaic, x, y, 2);
+                    green[outputX] = edgeDirected(mosaic, x, y);
                     red[outputX] = diagonal(mosaic, x, y);
                 } else {
                     green[outputX] = center;
@@ -47,6 +47,10 @@ final class DngEdgeAwareDemosaicer {
     }
 
     private static void validateBayer(DngCfaReconstructor.Mosaic mosaic) throws IOException {
+        if (mosaic.activeRight - mosaic.activeLeft < 3
+                || mosaic.activeBottom - mosaic.activeTop < 3) {
+            throw new IOException("Active CFA area is too small for 5x5 edge-directed interpolation.");
+        }
         if (mosaic.repeatRows != 2 || mosaic.repeatCols != 2 || mosaic.planeColors.length != 3) {
             throw new IOException("Only a 2x2, three-color Bayer CFA is supported by this demosaicer.");
         }
@@ -66,7 +70,7 @@ final class DngEdgeAwareDemosaicer {
         }
     }
 
-    private static double edgeDirected(DngCfaReconstructor.Mosaic m, int x, int y, int sameColor) {
+    private static double edgeDirected(DngCfaReconstructor.Mosaic m, int x, int y) {
         double horizontal = directional(m, x, y, true);
         double vertical = directional(m, x, y, false);
         double gh = gradient(m, x, y, true);
