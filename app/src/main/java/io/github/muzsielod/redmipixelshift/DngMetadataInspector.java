@@ -1,0 +1,256 @@
+package io.github.muzsielod.redmipixelshift;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Bounded, read-only TIFF/DNG metadata inspector.
+ *
+ * This deliberately does not decode or modify RAW pixel samples. It validates
+ * the container layout and reports the tags required before a CFA-aware decoder
+ * can safely be implemented.
+ */
+final class DngMetadataInspector {
+    private static final int MAX_FILE_BYTES = 128 * 1024 * 1024;
+    private static final int MAX_IFD_ENTRIES = 4096;
+    private static final int MAX_VALUES_TO_PRINT = 32;
+
+    private DngMetadataInspector() {}
+
+    static String inspect(InputStream input, String displayName) throws IOException {
+        byte[] data = readBounded(input);
+        Tiff tiff = new Tiff(data);
+        return tiff.report(displayName, data.length);
+    }
+
+    private static byte[] readBounded(InputStream input) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[32 * 1024];
+        int total = 0;
+        int read;
+        while ((read = input.read(buffer)) != -1) {
+            total += read;
+            if (total > MAX_FILE_BYTES) {
+                throw new IOException("DNG exceeds the 128 MiB inspection safety limit.");
+            }
+            out.write(buffer, 0, read);
+        }
+        return out.toByteArray();
+    }
+
+    private static final class Tiff {
+        private final byte[] data;
+        private boolean littleEndian;
+        private final Map<Integer, Entry> primary = new LinkedHashMap<>();
+        private final List<Long> subIfdOffsets = new ArrayList<>();
+        private final List<Map<Integer, Entry>> subIfds = new ArrayList<>();
+        private long firstIfd;
+
+        Tiff(byte[] data) throws IOException {
+            this.data = data;
+            if (data.length < 8) throw new IOException("File is too small to be a TIFF/DNG container.");
+            if (data[0] == 'I' && data[1] == 'I') littleEndian = true;
+            else if (data[0] == 'M' && data[1] == 'M') littleEndian = false;
+            else throw new IOException("Invalid TIFF byte-order marker.");
+            int magic = u16(2);
+            if (magic == 43) throw new IOException("BigTIFF is not supported by this metadata inspector.");
+            if (magic != 42) throw new IOException("Invalid TIFF magic number: " + magic);
+            firstIfd = u32(4);
+            parseIfd(firstIfd, primary, true);
+            for (long offset : subIfdOffsets) {
+                Map<Integer, Entry> ifd = new LinkedHashMap<>();
+                parseIfd(offset, ifd, false);
+                subIfds.add(ifd);
+            }
+        }
+
+        private void parseIfd(long offset, Map<Integer, Entry> target, boolean collectSubIfds) throws IOException {
+            require(offset, 2);
+            int count = u16((int) offset);
+            if (count > MAX_IFD_ENTRIES) throw new IOException("Unreasonable TIFF IFD entry count: " + count);
+            long tableEnd = offset + 2L + count * 12L + 4L;
+            require(offset, 2L + count * 12L + 4L);
+            for (int i = 0; i < count; i++) {
+                int p = (int) offset + 2 + i * 12;
+                int tag = u16(p);
+                int type = u16(p + 2);
+                long valueCount = u32(p + 4);
+                int unit = typeSize(type);
+                if (unit == 0 || valueCount > 1_000_000L) continue;
+                long bytes = valueCount * unit;
+                long valueOffset = bytes <= 4 ? p + 8L : u32(p + 8);
+                if (bytes > Integer.MAX_VALUE || valueOffset < 0 || valueOffset + bytes > data.length) continue;
+                Entry entry = new Entry(tag, type, valueCount, valueOffset, (int) bytes);
+                target.put(tag, entry);
+                if (collectSubIfds && tag == 330) {
+                    for (long value : entry.values()) {
+                        if (value > 0 && value < data.length) subIfdOffsets.add(value);
+                    }
+                }
+            }
+            // Validate that the next-IFD pointer itself is present, even though
+            // thumbnail IFDs are not needed for this capture pipeline.
+            if (tableEnd > data.length) throw new IOException("Truncated TIFF IFD.");
+        }
+
+        String report(String name, int size) {
+            StringBuilder out = new StringBuilder();
+            out.append("DNG FILE: ").append(name).append('\n');
+            out.append("Container: classic TIFF, ").append(littleEndian ? "little-endian" : "big-endian").append('\n');
+            out.append("File size: ").append(size).append(" bytes\n");
+            out.append("Primary IFD offset: ").append(firstIfd).append('\n');
+            appendIfd(out, "PRIMARY IFD", primary);
+            out.append("SubIFDs: ").append(subIfdOffsets.isEmpty() ? "none" : subIfdOffsets.toString()).append('\n');
+            for (int i = 0; i < subIfds.size(); i++) {
+                out.append("\n--- SUBIFD ").append(i + 1).append(" @ ").append(subIfdOffsets.get(i)).append(" ---\n");
+                appendIfd(out, "RAW/SUBIFD " + (i + 1), subIfds.get(i));
+            }
+            out.append("RAW decode status: metadata only; pixel samples have NOT been decoded.\n");
+            return out.toString();
+        }
+
+        private void appendIfd(StringBuilder out, String section, Map<Integer, Entry> ifd) {
+            out.append(section).append('\n');
+            append(out, "ImageWidth", 256, ifd);
+            append(out, "ImageLength", 257, ifd);
+            append(out, "BitsPerSample", 258, ifd);
+            append(out, "Compression", 259, ifd);
+            append(out, "PhotometricInterpretation", 262, ifd);
+            append(out, "Make", 271, ifd);
+            append(out, "Model", 272, ifd);
+            append(out, "StripOffsets", 273, ifd);
+            append(out, "Orientation", 274, ifd);
+            append(out, "SamplesPerPixel", 277, ifd);
+            append(out, "RowsPerStrip", 278, ifd);
+            append(out, "StripByteCounts", 279, ifd);
+            append(out, "PlanarConfiguration", 284, ifd);
+            append(out, "TileOffsets", 324, ifd);
+            append(out, "TileByteCounts", 325, ifd);
+            append(out, "CFARepeatPatternDim", 33421, ifd);
+            append(out, "CFAPattern", 33422, ifd);
+            append(out, "DNGVersion", 50706, ifd);
+            append(out, "DNGBackwardVersion", 50707, ifd);
+            append(out, "UniqueCameraModel", 50708, ifd);
+            append(out, "CFAPlaneColor", 50710, ifd);
+            append(out, "CFALayout", 50711, ifd);
+            append(out, "BlackLevelRepeatDim", 50713, ifd);
+            append(out, "BlackLevel", 50714, ifd);
+            append(out, "WhiteLevel", 50717, ifd);
+            append(out, "DefaultCropOrigin", 50719, ifd);
+            append(out, "DefaultCropSize", 50720, ifd);
+            append(out, "ActiveArea", 50829, ifd);
+            append(out, "OpcodeList1", 51008, ifd);
+            out.append("Pixel data layout: ").append(layoutDescription(ifd)).append('\n');
+        }
+
+        private String layoutDescription(Map<Integer, Entry> ifd) {
+            long compression = first(ifd, 259, -1);
+            long photo = first(ifd, 262, -1);
+            boolean hasStrips = ifd.containsKey(273) && ifd.containsKey(279);
+            boolean hasTiles = ifd.containsKey(324) && ifd.containsKey(325);
+            String compressionName = compression == 1 ? "uncompressed" : "compression=" + compression;
+            String photoName = photo == 32803 ? "CFA mosaic" : "photometric=" + photo;
+            if (hasStrips) return compressionName + ", " + photoName + ", strip storage";
+            if (hasTiles) return compressionName + ", " + photoName + ", tiled storage";
+            return compressionName + ", " + photoName + ", strip/tile offsets not found";
+        }
+
+        private void append(StringBuilder out, String label, int tag, Map<Integer, Entry> ifd) {
+            Entry entry = ifd.get(tag);
+            out.append(label).append(": ");
+            if (entry == null) {
+                out.append("not present in this IFD\n");
+                return;
+            }
+            if (entry.type == 2) {
+                out.append(entry.ascii()).append('\n');
+                return;
+            }
+            long[] values = entry.values();
+            out.append(format(values, entry.count)).append('\n');
+        }
+
+        private String format(long[] values, long count) {
+            StringBuilder s = new StringBuilder("[");
+            int shown = Math.min(values.length, MAX_VALUES_TO_PRINT);
+            for (int i = 0; i < shown; i++) {
+                if (i > 0) s.append(", ");
+                s.append(values[i]);
+            }
+            if (count > shown) s.append(", … (").append(count).append(" values)");
+            return s.append(']').toString();
+        }
+
+        private long first(Map<Integer, Entry> ifd, int tag, long fallback) {
+            Entry e = ifd.get(tag);
+            if (e == null || e.count == 0) return fallback;
+            long[] values = e.values();
+            return values.length == 0 ? fallback : values[0];
+        }
+
+        private int typeSize(int type) {
+            switch (type) {
+                case 1: case 2: case 6: case 7: return 1;
+                case 3: case 8: return 2;
+                case 4: case 9: case 11: return 4;
+                case 5: case 10: case 12: case 16: case 17: case 18: return 8;
+                default: return 0;
+            }
+        }
+
+        private int u16(int p) throws IOException {
+            require(p, 2);
+            int a = data[p] & 0xff, b = data[p + 1] & 0xff;
+            return littleEndian ? a | (b << 8) : (a << 8) | b;
+        }
+
+        private long u32(int p) throws IOException {
+            require(p, 4);
+            long a = data[p] & 0xffL, b = data[p + 1] & 0xffL;
+            long c = data[p + 2] & 0xffL, d = data[p + 3] & 0xffL;
+            return littleEndian ? a | (b << 8) | (c << 16) | (d << 24)
+                    : (a << 24) | (b << 16) | (c << 8) | d;
+        }
+
+        private void require(long offset, long length) throws IOException {
+            if (offset < 0 || length < 0 || offset + length < offset || offset + length > data.length) {
+                throw new IOException("TIFF structure points outside the file.");
+            }
+        }
+
+        private final class Entry {
+            final int tag, type;
+            final long count, offset;
+            final int byteCount;
+            Entry(int tag, int type, long count, long offset, int byteCount) {
+                this.tag = tag; this.type = type; this.count = count;
+                this.offset = offset; this.byteCount = byteCount;
+            }
+            long[] values() {
+                int unit = typeSize(type);
+                int n = (int) Math.min(count, MAX_VALUES_TO_PRINT + 1);
+                long[] values = new long[n];
+                for (int i = 0; i < n; i++) {
+                    int p = (int) offset + i * unit;
+                    try {
+                        if (unit == 1) values[i] = data[p] & 0xffL;
+                        else if (unit == 2) values[i] = u16(p);
+                        else if (unit == 4) values[i] = u32(p);
+                        else values[i] = -1; // Rational/64-bit values are retained as present, not misinterpreted.
+                    } catch (IOException ignored) { values[i] = -1; }
+                }
+                return values;
+            }
+            String ascii() {
+                int n = Math.min(byteCount, 256);
+                return new String(data, (int) offset, n, StandardCharsets.US_ASCII).replace("\u0000", "").trim();
+            }
+        }
+    }
+}

@@ -39,3 +39,22 @@ This milestone adds a device-side validation path. It is not the super-resolutio
 ## What to send back
 
 Send the updated .txt report and, if possible, one or more DNG files. We need to verify that the files open, inspect their CFA/Bayer metadata and compare exposure/focus consistency before designing the alignment and fusion stages.
+
+
+## DNG metadata analysis milestone
+
+The current development build adds **Analyze selected DNG frames**. Use Android's document picker to select the 4- or 8-frame DNG sequence. The inspector reads each selected file independently and appends a report that can be saved with **Save report (.txt)**.
+
+The inspector is intentionally metadata-only at this stage. It validates classic TIFF byte order and IFD bounds, and reports the primary-IFD dimensions, bit depth, compression, photometric interpretation, strip/tile storage indicators, orientation, CFA pattern tags, DNG version, black/white levels and crop/active-area tags when present. It applies a 128 MiB per-file read limit and rejects BigTIFF rather than guessing.
+
+It does **not** decode pixel samples, apply black-level subtraction, demosaic, estimate motion or fuse frames. Those operations must wait until the actual DNG layout and CFA metadata are confirmed. Rational-valued tags are currently reported as present but not numerically decoded. Thumbnail/SubIFD pixel data is not used.
+
+### What to test in this milestone
+
+1. Install the next debug APK.
+2. Tap **Analyze selected DNG frames**.
+3. Select all four DNG files from one successful sequence (multi-select in the document picker).
+4. Repeat for the eight-frame sequence.
+5. Save the report and share it. No new camera capture is required.
+
+The key acceptance checks are that all files parse without an out-of-bounds error, dimensions and CFA metadata agree across a sequence, and the reported storage/compression layout is consistent. A successful metadata report is not yet proof that RAW sample decoding or super-resolution works.
