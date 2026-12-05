@@ -295,6 +295,8 @@ final class DngMetadataInspector {
                         previewBlackLevel = blackLevel;
                         boolean previewLevelsSafe = blackLevel != null
                                 && whiteLevelEntry != null && whiteLevelEntry.count == 1
+                                && (whiteLevelEntry.type == 3 || whiteLevelEntry.type == 4)
+                                && whiteValue > blackLevel
                                 && !ifd.containsKey(50712)
                                 && !ifd.containsKey(50715)
                                 && !ifd.containsKey(50716)
@@ -322,8 +324,9 @@ final class DngMetadataInspector {
         private Double uniformBlackLevel(Map<Integer, Entry> ifd) {
             Entry entry = ifd.get(50714);
             if (entry == null) return null;
+            if (entry.count > MAX_VALUES_TO_PRINT + 1) return null;
             double[] values = entry.rationalValues();
-            if (values.length == 0) return null;
+            if (values.length == 0 || values.length != entry.count) return null;
             double first = values[0];
             if (!Double.isFinite(first)) return null;
             for (double value : values) {
