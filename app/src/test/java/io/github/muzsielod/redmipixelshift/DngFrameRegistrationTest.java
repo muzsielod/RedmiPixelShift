@@ -18,6 +18,11 @@ public class DngFrameRegistrationTest {
         assertEquals(2.0, frame.offsetX, 0.35);
         assertEquals(0.0, frame.offsetY, 0.35);
         assertTrue(frame.usable);
+        assertEquals("3x3 spatial diagnostic grid", 9, frame.regions.size());
+        for (DngFrameRegistration.RegionResult region : frame.regions) {
+            assertTrue("region offset should be finite",
+                    Double.isFinite(region.offsetX) && Double.isFinite(region.offsetY));
+        }
     }
 
     @Test
