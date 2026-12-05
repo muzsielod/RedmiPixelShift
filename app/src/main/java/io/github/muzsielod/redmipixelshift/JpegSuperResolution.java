@@ -267,6 +267,7 @@ final class JpegSuperResolution {
             this.dx=dx; this.dy=dy; this.width=width; this.height=height;
         }
         double dxAt(double x,double y) { return interpolate(dx,x,y); }
+        double dyAt(double x,double y) { return interpolate(dy,x,y); }
         double minimumDy() {
             double value=Double.POSITIVE_INFINITY;
             for(double[] row:dy) for(double v:row) value=Math.min(value,v);
