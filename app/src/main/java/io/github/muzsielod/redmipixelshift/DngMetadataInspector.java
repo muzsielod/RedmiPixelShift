@@ -392,13 +392,13 @@ final class DngMetadataInspector {
             int demosaiced = skippableOpcodeCount(ifd, 51022);
             out.append("RGB preview opcode handling: ");
             if (raw != 0 || linear < 0 || demosaiced < 0) {
-                out.append("NOT SUPPORTED — raw-stage opcodes must be absent and later-stage opcodes must be optional or preview-skippable.\\n");
+                out.append("NOT SUPPORTED — raw-stage opcodes must be absent and later-stage opcodes must be optional or preview-skippable.\n");
                 return;
             }
             out.append("OpcodeList1=none; skipped ").append(linear)
                     .append(" optional/preview-skippable OpcodeList2 opcode(s) and ")
                     .append(demosaiced).append(" optional/preview-skippable OpcodeList3 opcode(s); ")
-                    .append("these lens/geometry corrections are not represented in this diagnostic preview.\\n");
+                    .append("these lens/geometry corrections are not represented in this diagnostic preview.\n");
         }
 
         /**
