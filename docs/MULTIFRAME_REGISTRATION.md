@@ -1,0 +1,34 @@
+# Multi-frame RAW registration diagnostics
+
+This milestone adds a first, diagnostic-only translation estimate for a selected sequence of DNG files.
+
+## Method
+
+- Decode each selected DNG through the existing bounded lossless-JPEG decoder and validated CFA reconstruction.
+- Require matching raster dimensions, ActiveArea, CFA repeat geometry, pattern and plane-colour mapping.
+- Extract one consistent green CFA phase. This avoids correlating red, blue and green photosites as if they were interchangeable.
+- Build a sampled plane at a 2-sensor-pixel interval and calculate zero-mean normalized cross-correlation over a central patch.
+- Search translations up to +/-32 sensor pixels in each axis.
+- Refine the correlation peak with a one-dimensional parabolic fit in X and Y to estimate fractional-pixel offsets.
+
+## Interpretation
+
+Frame 1 is the reference and is assigned (0,0). Other offsets describe the candidate translation that best aligns the selected green-phase samples with the reference. Correlation is a diagnostic confidence score, not a probability.
+
+The current implementation is intentionally limited to translation. It does not estimate rotation, scale, perspective, rolling-shutter deformation or local optical flow. It does not detect or remove moving objects, estimate blur, resample pixels, fuse frames or produce a higher-resolution image.
+
+A frame marked CANDIDATE only passed a low correlation threshold. It is not yet approved for fusion. Scenes with weak texture, repeated patterns, parallax, exposure changes or motion can produce misleading matches.
+
+## Device test
+
+1. Install the debug APK from this PR's GitHub Actions artifact.
+2. Capture an 8-frame RAW/DNG sequence of a detailed, stationary subject. Keep the phone as steady as possible but do not deliberately pan.
+3. Select all eight DNG files from that one sequence using **Analyze / register selected DNG frames**.
+4. Save the report.
+5. Repeat with a second 8-frame sequence, ideally with a different detailed subject.
+
+Record the per-frame X/Y offsets and correlation scores. A useful next step is to compare those results against known synthetic translations and inspect whether the device sequence produces a range of offsets rather than identical samples.
+
+## Safety
+
+Original DNG files and decoded CFA mosaics are read-only. Registration runs on sampled green-phase values only. No source pixels are changed and no fusion is attempted.
