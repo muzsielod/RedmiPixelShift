@@ -50,6 +50,59 @@ final class DngMetadataInspector {
         }
     }
 
+    /**
+     * Parses a DNG opcode-list container and returns the number of entries that
+     * this diagnostic preview is permitted to skip. The list is always
+     * big-endian, independently of the TIFF byte order.
+     *
+     * Unsupported opcodes may be skipped only when marked Optional or when
+     * explicitly marked as skippable for preview-quality processing.
+     */
+    static int countSkippableOpcodes(byte[] encoded) throws IOException {
+        if (encoded == null || encoded.length == 0) return 0;
+        if (encoded.length < 4 || encoded.length > 4 * 1024 * 1024) {
+            throw new IOException("Invalid DNG opcode-list byte length.");
+        }
+        long count = readOpcodeU32(encoded, 0);
+        if (count > 256) throw new IOException("DNG opcode list exceeds the 256-opcode safety limit.");
+        int position = 4;
+        for (int i = 0; i < (int) count; i++) {
+            if (encoded.length - position < 16) {
+                throw new IOException("Truncated DNG opcode header.");
+            }
+            long opcodeId = readOpcodeU32(encoded, position);
+            long flags = readOpcodeU32(encoded, position + 8);
+            long parameterBytes = readOpcodeU32(encoded, position + 12);
+            position += 16;
+            if ((flags & ~3L) != 0) {
+                throw new IOException("Opcode " + opcodeId + " uses unsupported reserved flag bits.");
+            }
+            boolean optional = (flags & 1L) != 0;
+            boolean previewMaySkip = (flags & 2L) != 0;
+            if (!optional && !previewMaySkip) {
+                throw new IOException("Opcode " + opcodeId + " is mandatory and is not implemented.");
+            }
+            if (parameterBytes > encoded.length - position) {
+                throw new IOException("Opcode " + opcodeId + " parameter block exceeds its list.");
+            }
+            position += (int) parameterBytes;
+        }
+        if (position != encoded.length) {
+            throw new IOException("DNG opcode list contains trailing or unparsed bytes.");
+        }
+        return (int) count;
+    }
+
+    private static long readOpcodeU32(byte[] data, int offset) throws IOException {
+        if (offset < 0 || offset + 4 > data.length) {
+            throw new IOException("Truncated DNG opcode-list integer.");
+        }
+        return ((data[offset] & 0xffL) << 24)
+                | ((data[offset + 1] & 0xffL) << 16)
+                | ((data[offset + 2] & 0xffL) << 8)
+                | (data[offset + 3] & 0xffL);
+    }
+
     private static byte[] readBounded(InputStream input) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buffer = new byte[32 * 1024];
@@ -191,6 +244,7 @@ final class DngMetadataInspector {
             append(out, "OpcodeList1", 51008, ifd);
             append(out, "OpcodeList2", 51009, ifd);
             append(out, "OpcodeList3", 51022, ifd);
+            appendOpcodePreviewStatus(out, ifd);
             appendColorMetadataValidation(out, ifd);
             out.append("Pixel data layout: ").append(layoutDescription(ifd)).append('\n');
             if (first(ifd, 259, -1) == 7) {
@@ -293,6 +347,11 @@ final class DngMetadataInspector {
                     if (previewMosaic == null) {
                         previewMosaic = mosaic;
                         previewBlackLevel = blackLevel;
+                        int opcodeList1Count = skippableOpcodeCount(ifd, 51008);
+                        int opcodeList2Count = skippableOpcodeCount(ifd, 51009);
+                        int opcodeList3Count = skippableOpcodeCount(ifd, 51022);
+                        boolean noRawStageOpcodes = opcodeList1Count == 0;
+                        boolean laterOpcodesCanBeSkipped = opcodeList2Count >= 0 && opcodeList3Count >= 0;
                         boolean previewLevelsSafe = blackLevel != null
                                 && whiteLevelEntry != null && whiteLevelEntry.count == 1
                                 && (whiteLevelEntry.type == 3 || whiteLevelEntry.type == 4)
@@ -300,9 +359,8 @@ final class DngMetadataInspector {
                                 && !ifd.containsKey(50712)
                                 && !ifd.containsKey(50715)
                                 && !ifd.containsKey(50716)
-                                && !ifd.containsKey(51008)
-                                && !ifd.containsKey(51009)
-                                && !ifd.containsKey(51022);
+                                && noRawStageOpcodes
+                                && laterOpcodesCanBeSkipped;
                         previewWhiteLevel = previewLevelsSafe ? (double) whiteValue : null;
                     }
                 } catch (IOException e) {
@@ -315,6 +373,32 @@ final class DngMetadataInspector {
                         .append(e.getClass().getSimpleName()).append(": ")
                         .append(e.getMessage() == null ? "unknown decoder error" : e.getMessage()).append('\n');
             }
+        }
+
+        private int skippableOpcodeCount(Map<Integer, Entry> ifd, int tag) {
+            Entry entry = ifd.get(tag);
+            if (entry == null) return 0;
+            if (entry.type != 7 || entry.byteCount != entry.count) return -1;
+            try {
+                return countSkippableOpcodes(entry.bytes());
+            } catch (IOException ignored) {
+                return -1;
+            }
+        }
+
+        private void appendOpcodePreviewStatus(StringBuilder out, Map<Integer, Entry> ifd) {
+            int raw = skippableOpcodeCount(ifd, 51008);
+            int linear = skippableOpcodeCount(ifd, 51009);
+            int demosaiced = skippableOpcodeCount(ifd, 51022);
+            out.append("RGB preview opcode handling: ");
+            if (raw != 0 || linear < 0 || demosaiced < 0) {
+                out.append("NOT SUPPORTED — raw-stage opcodes must be absent and later-stage opcodes must be optional or preview-skippable.\n");
+                return;
+            }
+            out.append("OpcodeList1=none; skipped ").append(linear)
+                    .append(" optional/preview-skippable OpcodeList2 opcode(s) and ")
+                    .append(demosaiced).append(" optional/preview-skippable OpcodeList3 opcode(s); ")
+                    .append("these lens/geometry corrections are not represented in this diagnostic preview.\n");
         }
 
         /**
@@ -498,6 +582,9 @@ final class DngMetadataInspector {
             Entry(int tag, int type, long count, long offset, int byteCount) {
                 this.tag = tag; this.type = type; this.count = count;
                 this.offset = offset; this.byteCount = byteCount;
+            }
+            byte[] bytes() {
+                return java.util.Arrays.copyOfRange(data, (int) offset, (int) offset + byteCount);
             }
             long[] values() {
                 int unit = typeSize(type);
