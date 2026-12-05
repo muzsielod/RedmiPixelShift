@@ -28,6 +28,7 @@ public class JpegSuperResolutionTest {
         assertEquals(expectedX,estimate.dx,0.1);
         assertEquals(expectedY,estimate.dy,0.1);
         assertTrue("Expected a strong normalized correlation",estimate.score>0.95);
+        assertTrue("A unique translation should have a positive distinct-peak margin",estimate.peakMargin>0.01);
     }
 
     @Test public void registrationRejectsFlatImagesWithNoVariance() {
@@ -37,5 +38,6 @@ public class JpegSuperResolutionTest {
         JpegSuperResolution.Estimate estimate=
                 JpegSuperResolution.estimate(flat,flat,width,height);
         assertTrue("Flat images must not create a false confidence",estimate.score<0.0);
+        assertEquals("Flat images have no distinct peak",0.0,estimate.peakMargin,1e-9);
     }
 }
