@@ -65,7 +65,7 @@ final class JpegSuperResolution {
             lines.add("JPEG MULTI-FRAME SUPER-RESOLUTION");
             lines.add("Output: "+outWidth+"×"+outHeight+" ("+String.format(java.util.Locale.US,"%.2f",outputPixels/1_000_000.0)+" MP)");
             lines.add("Input: "+uris.size()+" processed JPEG frames.");
-            lines.add("Method: full-resolution translation registration, 2× sample-grid reconstruction, unsampled locations initialized from a filtered reference enlargement.");
+            lines.add("Method: full-resolution registration with a smoothly interpolated 3×3 local displacement grid; 2× sample-grid reconstruction; unsampled locations initialized from a filtered reference enlargement.");
             int fused=1;
             double minX=Double.POSITIVE_INFINITY,maxX=Double.NEGATIVE_INFINITY;
             double minY=Double.POSITIVE_INFINITY,maxY=Double.NEGATIVE_INFINITY;
@@ -79,12 +79,15 @@ final class JpegSuperResolution {
                     if(estimate.score<MIN_CORRELATION)
                         throw new IOException("Frame "+(frame+1)+" failed registration (correlation="+
                                 String.format(java.util.Locale.US,"%.3f",estimate.score)+"). Select a sharper, more stable sequence.");
-                    minX=Math.min(minX,estimate.dx); maxX=Math.max(maxX,estimate.dx);
-                    minY=Math.min(minY,estimate.dy); maxY=Math.max(maxY,estimate.dy);
-                    addSamples(output,counts,moving,estimate.dx,estimate.dy,sourceRow,outputRow);
+                    Warp warp=estimateLocalWarp(referenceGray,movingGray,width,height,estimate);
+                    for(int gy=0;gy<3;gy++) for(int gx=0;gx<3;gx++) {
+                        minX=Math.min(minX,warp.dx[gy][gx]); maxX=Math.max(maxX,warp.dx[gy][gx]);
+                        minY=Math.min(minY,warp.dy[gy][gx]); maxY=Math.max(maxY,warp.dy[gy][gx]);
+                    }
+                    addSamples(output,counts,moving,warp,sourceRow,outputRow);
                     fused++;
-                    lines.add("Frame "+(frame+1)+": offset "+String.format(java.util.Locale.US,"%+.2f, %+.2f",estimate.dx,estimate.dy)+
-                            " px; correlation="+String.format(java.util.Locale.US,"%.3f",estimate.score));
+                    lines.add("Frame "+(frame+1)+": global "+String.format(java.util.Locale.US,"%+.2f, %+.2f",estimate.dx,estimate.dy)+
+                            " px; local 3×3 warp; correlation="+String.format(java.util.Locale.US,"%.3f",estimate.score));
                 } finally { moving.recycle(); }
             }
             double phaseX=maxX-minX, phaseY=maxY-minY;
@@ -131,30 +134,54 @@ final class JpegSuperResolution {
     }
 
     static Estimate estimate(byte[] a,byte[] b,int width,int height) {
-        int cx=width/2,cy=height/2;
-        double best=-2; int bestX=0,bestY=0;
-        double[][] scores=new double[SEARCH_RADIUS*2+1][SEARCH_RADIUS*2+1];
-        for(int dy=-SEARCH_RADIUS;dy<=SEARCH_RADIUS;dy++) {
-            for(int dx=-SEARCH_RADIUS;dx<=SEARCH_RADIUS;dx++) {
-                double s=correlate(a,b,width,height,cx,cy,dx,dy);
-                scores[dy+SEARCH_RADIUS][dx+SEARCH_RADIUS]=s;
+        return estimateRegion(a,b,width,height,width/2,height/2,SEARCH_RADIUS,0,0,PATCH_HALF);
+    }
+
+    private static Estimate estimateRegion(byte[] a,byte[] b,int width,int height,
+            int cx,int cy,int radius,int baseX,int baseY,int halfPatch) {
+        double best=-2; int bestX=baseX,bestY=baseY;
+        int side=radius*2+1;
+        double[][] scores=new double[side][side];
+        for(int iy=0;iy<side;iy++) {
+            int dy=baseY+iy-radius;
+            for(int ix=0;ix<side;ix++) {
+                int dx=baseX+ix-radius;
+                double s=correlate(a,b,width,height,cx,cy,dx,dy,halfPatch);
+                scores[iy][ix]=s;
                 if(s>best){best=s;bestX=dx;bestY=dy;}
             }
         }
-        double subX=(Math.abs(bestX)<SEARCH_RADIUS)
-                ? parabolic(scores[bestY+SEARCH_RADIUS][bestX+SEARCH_RADIUS-1],best,
-                    scores[bestY+SEARCH_RADIUS][bestX+SEARCH_RADIUS+1]) : 0.0;
-        double subY=(Math.abs(bestY)<SEARCH_RADIUS)
-                ? parabolic(scores[bestY+SEARCH_RADIUS-1][bestX+SEARCH_RADIUS],best,
-                    scores[bestY+SEARCH_RADIUS+1][bestX+SEARCH_RADIUS]) : 0.0;
+        int bx=bestX-baseX+radius,by=bestY-baseY+radius;
+        double subX=(bx>0&&bx<side-1)
+                ? parabolic(scores[by][bx-1],best,scores[by][bx+1]) : 0.0;
+        double subY=(by>0&&by<side-1)
+                ? parabolic(scores[by-1][bx],best,scores[by+1][bx]) : 0.0;
         return new Estimate(bestX+subX,bestY+subY,best);
     }
 
-    private static double correlate(byte[] a,byte[] b,int w,int h,int cx,int cy,int dx,int dy) {
-        int left=Math.max(SEARCH_RADIUS+2,cx-PATCH_HALF);
-        int right=Math.min(w-SEARCH_RADIUS-2,cx+PATCH_HALF);
-        int top=Math.max(SEARCH_RADIUS+2,cy-PATCH_HALF);
-        int bottom=Math.min(h-SEARCH_RADIUS-2,cy+PATCH_HALF);
+    private static Warp estimateLocalWarp(byte[] reference,byte[] moving,int width,int height,Estimate global) {
+        double[][] dx=new double[3][3],dy=new double[3][3];
+        int[] centersX={width/4,width/2,width*3/4};
+        int[] centersY={height/4,height/2,height*3/4};
+        int baseX=(int)Math.round(global.dx),baseY=(int)Math.round(global.dy);
+        for(int gy=0;gy<3;gy++) for(int gx=0;gx<3;gx++) {
+            Estimate local=estimateRegion(reference,moving,width,height,centersX[gx],centersY[gy],
+                    5,baseX,baseY,96);
+            if(local.score>=0.18) {
+                dx[gy][gx]=local.dx; dy[gy][gx]=local.dy;
+            } else {
+                dx[gy][gx]=global.dx; dy[gy][gx]=global.dy;
+            }
+        }
+        return new Warp(dx,dy,width,height);
+    }
+
+    private static double correlate(byte[] a,byte[] b,int w,int h,int cx,int cy,int dx,int dy,int halfPatch) {
+        int margin=Math.max(Math.abs(dx),Math.abs(dy))+2;
+        int left=Math.max(margin,cx-halfPatch);
+        int right=Math.min(w-margin,cx+halfPatch);
+        int top=Math.max(margin,cy-halfPatch);
+        int bottom=Math.min(h-margin,cy+halfPatch);
         long n=0; double sa=0,sb=0,saa=0,sbb=0,sab=0;
         for(int y=top;y<bottom;y+=2) {
             int ai=y*w,bi=(y+dy)*w;
@@ -175,16 +202,18 @@ final class JpegSuperResolution {
     }
 
     private static void addSamples(Bitmap output,byte[] counts,Bitmap moving,
-            double dx,double dy,int[] sourceRow,int[] outputRow) {
+            Warp warp,int[] sourceRow,int[] outputRow) {
         int w=moving.getWidth(),h=moving.getHeight(),ow=output.getWidth(),oh=output.getHeight();
         for(int y=0;y<h;y++) {
-            int oy=(int)Math.round(2.0*(y-dy));
-            if(oy<0||oy>=oh)continue;
             moving.getPixels(sourceRow,0,w,0,y,w,1);
+            double[] localDy=warp.rowDisplacements(y);
+            int oy=(int)Math.round(2.0*(y-localDy[0]));
+            if(oy<0||oy>=oh)continue;
             output.getPixels(outputRow,0,ow,0,oy,ow,1);
             boolean changed=false;
             for(int x=0;x<w;x++) {
-                int ox=(int)Math.round(2.0*(x-dx));
+                double localDx=warp.dxAt(x,y);
+                int ox=(int)Math.round(2.0*(x-localDx));
                 if(ox<0||ox>=ow)continue;
                 int index=oy*ow+ox;
                 int count=counts[index]&255;
@@ -203,6 +232,29 @@ final class JpegSuperResolution {
         int g=((((a>>>8)&255)*count)+((b>>>8)&255))/(count+1);
         int bl=(((a&255)*count)+(b&255))/(count+1);
         return 0xff000000|(r<<16)|(g<<8)|bl;
+    }
+
+    private static final class Warp {
+        final double[][] dx,dy;
+        final int width,height;
+        Warp(double[][] dx,double[][] dy,int width,int height) {
+            this.dx=dx; this.dy=dy; this.width=width; this.height=height;
+        }
+        double dxAt(double x,double y) { return interpolate(dx,x,y); }
+        double[] rowDisplacements(double y) {
+            return new double[]{interpolate(dy,0,y)};
+        }
+        private double interpolate(double[][] values,double x,double y) {
+            double gx=x/(width*0.25)-1.0, gy=y/(height*0.25)-1.0;
+            int x0=(int)Math.floor(gx),y0=(int)Math.floor(gy);
+            double tx=gx-x0,ty=gy-y0;
+            if(x0<0){x0=0;tx=0;} else if(x0>1){x0=1;tx=1;}
+            if(y0<0){y0=0;ty=0;} else if(y0>1){y0=1;ty=1;}
+            int x1=x0+1,y1=y0+1;
+            double top=values[y0][x0]*(1-tx)+values[y0][x1]*tx;
+            double bottom=values[y1][x0]*(1-tx)+values[y1][x1]*tx;
+            return top*(1-ty)+bottom*ty;
+        }
     }
 
     static final class Result {
