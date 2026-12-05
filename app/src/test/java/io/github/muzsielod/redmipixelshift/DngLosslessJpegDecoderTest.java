@@ -32,7 +32,7 @@ public class DngLosslessJpegDecoderTest {
         ByteArrayOutputStream o=new ByteArrayOutputStream();
         marker(o,0xd8);
         // Two one-bit DC Huffman tables, each mapping code 0 to category 0.
-        marker(o,0xc4); u16(o,0x0028);
+        marker(o,0xc4); u16(o,0x0026);
         for(int id=0;id<2;id++) {
             o.write(id); o.write(1); for(int i=1;i<16;i++)o.write(0); o.write(0);
         }
