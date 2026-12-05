@@ -43,6 +43,7 @@ public final class MainActivity extends Activity {
     @Override
     public void onCreate(Bundle state) {
         super.onCreate(state);
+        CrashLog.install(this);
         buildUi();
         String savedFolder = getPreferences(MODE_PRIVATE).getString("dng_folder_uri", null);
         if (savedFolder != null) dngFolderUri = Uri.parse(savedFolder);
@@ -140,6 +141,10 @@ public final class MainActivity extends Activity {
     private void refreshReport() {
         try {
             latestReport = buildReport();
+            String previousCrash = CrashLog.read(this);
+            if (!previousCrash.isEmpty()) {
+                latestReport += "\n\nPREVIOUS APP CRASH (captured automatically)\n" + previousCrash;
+            }
             reportView.setText(latestReport);
         } catch (Exception e) {
             latestReport = "Camera inspection failed\n\n" + e.getClass().getSimpleName() + ": " + e.getMessage();
