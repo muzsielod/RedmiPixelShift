@@ -21,8 +21,8 @@ final class DngRgbPreviewRenderer {
         if (analysis == null || analysis.mosaic == null) {
             throw new IOException("No supported CFA mosaic is available for preview rendering.");
         }
-        if (analysis.blackLevel == null) {
-            throw new IOException("RGB preview requires a uniform, validated BlackLevel.");
+        if (analysis.blackLevel == null || analysis.whiteLevel == null) {
+            throw new IOException("RGB preview requires uniform BlackLevel, a single WhiteLevel, no linearization/delta levels and no unprocessed DNG opcodes.");
         }
 
         DngCfaReconstructor.Mosaic mosaic = analysis.mosaic;
@@ -31,9 +31,7 @@ final class DngRgbPreviewRenderer {
         if (width <= 0 || height <= 0) throw new IOException("CFA ActiveArea is empty.");
 
         double black = analysis.blackLevel;
-        double white = analysis.whiteLevel == null
-                ? (mosaic.precision() == 16 ? 65535.0 : (1 << mosaic.precision()) - 1.0)
-                : analysis.whiteLevel;
+        double white = analysis.whiteLevel;
         if (!Double.isFinite(black) || !Double.isFinite(white) || white <= black) {
             throw new IOException("BlackLevel/WhiteLevel cannot define a valid preview range.");
         }
