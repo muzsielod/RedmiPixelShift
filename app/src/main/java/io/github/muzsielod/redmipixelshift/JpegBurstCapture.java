@@ -62,7 +62,8 @@ final class JpegBurstCapture {
     private String cameraId;
     private String prefix;
     private int requested, completed;
-    private boolean meteringPending, capturePending, finished, cleaned;
+    private boolean meteringPending, capturePending;
+    private volatile boolean finished, cleaned;
     private long token;
 
     JpegBurstCapture(Activity activity, Uri folder, Listener listener) {
