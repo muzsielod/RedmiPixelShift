@@ -49,13 +49,18 @@ final class JpegSuperResolution {
         try {
             int width=reference.getWidth(), height=reference.getHeight();
             if (width < 256 || height < 256) throw new IOException("JPEG frames are too small for reliable registration.");
+            long sourcePixels=(long)width*height;
             long outputPixels=(long)width*2L*(long)height*2L;
-            long required=outputPixels*5L + (long)width*height*4L + (long)width*height;
-            long available=Runtime.getRuntime().maxMemory()-Runtime.getRuntime().totalMemory()+Runtime.getRuntime().freeMemory();
-            if (required > available*0.88) {
+            // Budget for output ARGB + coverage map, reference gray, one decoded moving
+            // bitmap + its gray plane, temporary rows and allocator headroom.
+            long required=outputPixels*5L + sourcePixels*10L + 16L*1024L*1024L;
+            Runtime runtime=Runtime.getRuntime();
+            long available=runtime.maxMemory()-runtime.totalMemory()+runtime.freeMemory();
+            if (required > available*0.82) {
                 throw new IOException("Not enough available app memory for a 2x ("+(width*2)+"×"+(height*2)+") output. Close other apps and retry, or use fewer/lower-resolution source images.");
             }
             referenceGray=toGray(reference);
+            double referenceSharpness=laplacianVariance(referenceGray,width,height);
             int outWidth=width*2, outHeight=height*2;
             try {
                 output=Bitmap.createBitmap(outWidth,outHeight,Bitmap.Config.ARGB_8888);
@@ -79,7 +84,8 @@ final class JpegSuperResolution {
             lines.add("JPEG MULTI-FRAME SUPER-RESOLUTION");
             lines.add("Output: "+outWidth+"×"+outHeight+" ("+String.format(java.util.Locale.US,"%.2f",outputPixels/1_000_000.0)+" MP)");
             lines.add("Input: "+uris.size()+" processed JPEG frames.");
-            lines.add("Method: full-resolution registration with a smoothly interpolated 3×3 local displacement grid; 2× sample-grid reconstruction; unsampled locations initialized from a filtered reference enlargement.");
+            lines.add("Method: full-resolution registration with a confidence-checked 3×3 local displacement grid; 2× sample-grid reconstruction; unsampled locations initialized from a filtered reference enlargement.");
+            lines.add("Reference sharpness (Laplacian variance): "+String.format(java.util.Locale.US,"%.2f",referenceSharpness));
             int fused=1;
             double minX=Double.POSITIVE_INFINITY,maxX=Double.NEGATIVE_INFINITY;
             double minY=Double.POSITIVE_INFINITY,maxY=Double.NEGATIVE_INFINITY;
@@ -89,10 +95,16 @@ final class JpegSuperResolution {
                     if(moving.getWidth()!=width || moving.getHeight()!=height)
                         throw new IOException("All JPEGs must have identical dimensions.");
                     byte[] movingGray=toGray(moving);
+                    double movingSharpness=laplacianVariance(movingGray,width,height);
+                    if(movingSharpness < referenceSharpness*0.35)
+                        throw new IOException("Frame "+(frame+1)+" rejected as severely blurred (sharpness "+
+                                String.format(java.util.Locale.US,"%.2f",movingSharpness)+
+                                " vs reference "+String.format(java.util.Locale.US,"%.2f",referenceSharpness)+"). Select a sharper frame.");
                     Estimate estimate=estimate(referenceGray,movingGray,width,height);
-                    if(estimate.score<MIN_CORRELATION)
-                        throw new IOException("Frame "+(frame+1)+" failed registration (correlation="+
-                                String.format(java.util.Locale.US,"%.3f",estimate.score)+"). Select a sharper, more stable sequence.");
+                    if(estimate.score<MIN_CORRELATION || estimate.peakMargin<0.0015)
+                        throw new IOException("Frame "+(frame+1)+" failed confident registration (correlation="+
+                                String.format(java.util.Locale.US,"%.3f",estimate.score)+", distinct-peak margin="+
+                                String.format(java.util.Locale.US,"%.4f",estimate.peakMargin)+"). Select a sharper, more stable sequence.");
                     Warp warp=estimateLocalWarp(referenceGray,movingGray,width,height,estimate);
                     for(int gy=0;gy<3;gy++) for(int gx=0;gx<3;gx++) {
                         minX=Math.min(minX,warp.dx[gy][gx]); maxX=Math.max(maxX,warp.dx[gy][gx]);
@@ -101,13 +113,20 @@ final class JpegSuperResolution {
                     addSamples(output,counts,moving,warp,sourceRow,outputRow);
                     fused++;
                     lines.add("Frame "+(frame+1)+": global "+String.format(java.util.Locale.US,"%+.2f, %+.2f",estimate.dx,estimate.dy)+
-                            " px; local 3×3 warp; correlation="+String.format(java.util.Locale.US,"%.3f",estimate.score));
+                            " px; local 3×3 warp; correlation="+String.format(java.util.Locale.US,"%.3f",estimate.score)+
+                            "; peak margin="+String.format(java.util.Locale.US,"%.4f",estimate.peakMargin)+
+                            "; sharpness="+String.format(java.util.Locale.US,"%.2f",movingSharpness));
                 } finally { moving.recycle(); }
             }
             double phaseX=maxX-minX, phaseY=maxY-minY;
             lines.add("Observed translation span: X="+String.format(java.util.Locale.US,"%.2f",phaseX)+
                     " px, Y="+String.format(java.util.Locale.US,"%.2f",phaseY)+" px.");
+            long sampled=0,multiple=0;
+            for(byte count:counts) { int n=count&255; if(n>0)sampled++; if(n>1)multiple++; }
             lines.add("Frames combined: "+fused+"/"+uris.size()+".");
+            lines.add("Reconstruction coverage: "+String.format(java.util.Locale.US,"%.1f",100.0*sampled/outputPixels)+
+                    "% of output pixels received at least one captured sample; "+String.format(java.util.Locale.US,"%.1f",100.0*multiple/outputPixels)+
+                    "% received overlapping samples. Remaining pixels rely on the reference enlargement.");
             long elapsedMs=(System.nanoTime()-processingStarted)/1_000_000L;
             lines.add("Processing time: "+(elapsedMs/1000.0)+" seconds.");
             lines.add("Important: 2× dimensions do not guarantee 4× resolved detail. Actual gain depends on sub-pixel diversity, lens sharpness, motion and JPEG processing. Translation-only registration cannot correct rotation, parallax, rolling shutter or moving subjects.");
@@ -172,7 +191,13 @@ final class JpegSuperResolution {
                 ? parabolic(scores[by][bx-1],best,scores[by][bx+1]) : 0.0;
         double subY=(by>0&&by<side-1)
                 ? parabolic(scores[by-1][bx],best,scores[by+1][bx]) : 0.0;
-        return new Estimate(bestX+subX,bestY+subY,best);
+        double second=-2.0;
+        for(int iy=0;iy<side;iy++) for(int ix=0;ix<side;ix++) {
+            if(Math.abs(ix-bx)<=1 && Math.abs(iy-by)<=1) continue;
+            second=Math.max(second,scores[iy][ix]);
+        }
+        double margin=second<=-1.5 ? 0.0 : best-second;
+        return new Estimate(bestX+subX,bestY+subY,best,margin);
     }
 
     private static Warp estimateLocalWarp(byte[] reference,byte[] moving,int width,int height,Estimate global) {
@@ -183,7 +208,7 @@ final class JpegSuperResolution {
         for(int gy=0;gy<3;gy++) for(int gx=0;gx<3;gx++) {
             Estimate local=estimateRegion(reference,moving,width,height,centersX[gx],centersY[gy],
                     5,baseX,baseY,96);
-            if(local.score>=0.18) {
+            if(local.score>=0.25 && local.peakMargin>=0.0008) {
                 dx[gy][gx]=local.dx; dy[gy][gx]=local.dy;
             } else {
                 dx[gy][gx]=global.dx; dy[gy][gx]=global.dy;
@@ -209,6 +234,22 @@ final class JpegSuperResolution {
         double va=saa-sa*sa/n,vb=sbb-sb*sb/n;
         if(va<=0||vb<=0)return -1;
         return (sab-sa*sb/n)/Math.sqrt(va*vb);
+    }
+
+    private static double laplacianVariance(byte[] gray,int width,int height) {
+        double sum=0.0,sum2=0.0; long n=0;
+        for(int y=2;y<height-2;y+=4) {
+            int row=y*width;
+            for(int x=2;x<width-2;x+=4) {
+                int center=gray[row+x]&255;
+                int lap=(gray[row+x-1]&255)+(gray[row+x+1]&255)+
+                        (gray[row-width+x]&255)+(gray[row+width+x]&255)-4*center;
+                sum+=lap; sum2+=(double)lap*lap; n++;
+            }
+        }
+        if(n==0)return 0.0;
+        double mean=sum/n;
+        return Math.max(0.0,sum2/n-mean*mean);
     }
 
     private static double parabolic(double left,double center,double right) {
@@ -296,7 +337,9 @@ final class JpegSuperResolution {
         Result(Bitmap bitmap,String report,int fusedFrames){this.bitmap=bitmap;this.report=report;this.fusedFrames=fusedFrames;}
     }
     static final class Estimate {
-        final double dx,dy,score;
-        Estimate(double dx,double dy,double score){this.dx=dx;this.dy=dy;this.score=score;}
+        final double dx,dy,score,peakMargin;
+        Estimate(double dx,double dy,double score,double peakMargin){
+            this.dx=dx;this.dy=dy;this.score=score;this.peakMargin=peakMargin;
+        }
     }
 }
