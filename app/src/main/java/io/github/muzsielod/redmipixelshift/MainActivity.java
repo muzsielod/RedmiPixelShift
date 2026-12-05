@@ -55,7 +55,6 @@ public final class MainActivity extends Activity {
     private RawDngCapture rawCapture;
     private JpegBurstCapture jpegCapture;
     private int pendingJpegFrameCount;
-    private boolean jpegFusionSelection;
     private int pendingFrameCount;
     private boolean fusionSelection;
     private boolean latestPreviewIsFusion;
@@ -628,7 +627,8 @@ public final class MainActivity extends Activity {
                 }
             } else {
                 pendingFrameCount = 0;
-                captureStatus.setText("Folder selection cancelled. Choose a DNG folder before capturing.");
+                pendingJpegFrameCount = 0;
+                captureStatus.setText("Folder selection cancelled. Choose a save folder before capturing.");
             }
             return;
         }
