@@ -275,10 +275,13 @@ public final class MainActivity extends Activity {
                 }
                 bitmap = DngRgbPreviewRenderer.render(analysis);
                 Bitmap completed = bitmap;
+                double[] wbGains = DngWhiteBalance.gainsForPlaneColors(
+                        analysis.mosaic.planeColors, analysis.asShotNeutral);
                 String report = analysis.report
                         + "\\nRGB PREVIEW: " + completed.getWidth() + "x" + completed.getHeight()
-                        + " auto-exposed camera-space RGB; white balance and color matrices NOT applied.\n"
-                        + "Display-only black-level subtraction, common auto-exposure and sRGB transfer were applied. Original CFA samples remain unchanged.\n";
+                        + " auto-exposed, white-balanced camera-space RGB.\\n"
+                        + DngWhiteBalance.describe(wbGains, analysis.asShotNeutral != null) + "\\n"
+                        + "Camera-to-XYZ color matrices are NOT applied yet. Display-only black-level subtraction, common auto-exposure and sRGB transfer were applied. Original CFA samples remain unchanged.\\n";
                 runOnUiThread(() -> {
                     Bitmap previous = latestPreview;
                     latestPreview = completed;

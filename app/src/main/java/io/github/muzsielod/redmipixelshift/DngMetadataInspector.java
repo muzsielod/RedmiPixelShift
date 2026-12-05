@@ -32,7 +32,7 @@ final class DngMetadataInspector {
         Tiff tiff = new Tiff(data);
         String report = tiff.report(displayName, data.length);
         return new Analysis(report, tiff.previewMosaic,
-                tiff.previewBlackLevel, tiff.previewWhiteLevel);
+                tiff.previewBlackLevel, tiff.previewWhiteLevel, tiff.previewAsShotNeutral);
     }
 
     static final class Analysis {
@@ -40,13 +40,15 @@ final class DngMetadataInspector {
         final DngCfaReconstructor.Mosaic mosaic;
         final Double blackLevel;
         final Double whiteLevel;
+        final double[] asShotNeutral;
 
         Analysis(String report, DngCfaReconstructor.Mosaic mosaic,
-                Double blackLevel, Double whiteLevel) {
+                Double blackLevel, Double whiteLevel, double[] asShotNeutral) {
             this.report = report;
             this.mosaic = mosaic;
             this.blackLevel = blackLevel;
             this.whiteLevel = whiteLevel;
+            this.asShotNeutral = asShotNeutral == null ? null : asShotNeutral.clone();
         }
     }
 
@@ -128,6 +130,7 @@ final class DngMetadataInspector {
         private DngCfaReconstructor.Mosaic previewMosaic;
         private Double previewBlackLevel;
         private Double previewWhiteLevel;
+        private double[] previewAsShotNeutral;
 
         Tiff(byte[] data) throws IOException {
             this.data = data;
@@ -347,6 +350,7 @@ final class DngMetadataInspector {
                     if (previewMosaic == null) {
                         previewMosaic = mosaic;
                         previewBlackLevel = blackLevel;
+                        previewAsShotNeutral = numericValues(ifd, 50728);
                         int opcodeList1Count = skippableOpcodeCount(ifd, 51008);
                         int opcodeList2Count = skippableOpcodeCount(ifd, 51009);
                         int opcodeList3Count = skippableOpcodeCount(ifd, 51022);
@@ -454,7 +458,7 @@ final class DngMetadataInspector {
             validateRationalTag(out, ifd, "ForwardMatrix1", 50964, 10, 9, false, true);
             validateRationalTag(out, ifd, "ForwardMatrix2", 50965, 10, 9, false, true);
             validateRationalTag(out, ifd, "AnalogBalance", 50727, 5, 3, true, false);
-            validateRationalTag(out, ifd, "AsShotNeutral", 50728, 5, 3, true, false);
+            validateAsShotNeutral(out, ifd);
             validateRationalTag(out, ifd, "AsShotWhiteXY", 50729, 5, 2, true, false);
             validateRationalTag(out, ifd, "BaselineExposure", 50730, 10, 1, false, false);
             validateIlluminantTag(out, ifd, "CalibrationIlluminant1", 50778);
@@ -470,7 +474,7 @@ final class DngMetadataInspector {
             if (hasMatrix2 != hasIlluminant2) {
                 out.append("Calibration pair 2: INCOMPLETE — ColorMatrix2 and CalibrationIlluminant2 must be interpreted together.\n");
             }
-            out.append("Color rendering: NOT APPLIED — these tags are reported and validated only; no white balance or camera-to-XYZ/sRGB transform is inferred.\n");
+            out.append("Color rendering: AsShotNeutral white balance is applied by the RGB preview when valid; camera-to-XYZ/sRGB color matrices are NOT applied yet.\n");
         }
 
         private void validateRationalTag(StringBuilder out, Map<Integer, Entry> ifd,
@@ -484,6 +488,32 @@ final class DngMetadataInspector {
                     : DngColorMetadataValidator.validateRationalVector(
                             entry.type, entry.count, expectedType, expectedCount, values, positive);
             out.append("  ").append(name).append(": ").append(validation).append('\n');
+        }
+
+        private void validateAsShotNeutral(StringBuilder out, Map<Integer, Entry> ifd) {
+            Entry entry = ifd.get(50728);
+            if (entry == null) return;
+            double[] values = entry.numericValues();
+            String result;
+            if (entry.type != 3 && entry.type != 5) {
+                result = "INVALID — expected TIFF SHORT type 3 or RATIONAL type 5";
+            } else if (entry.count != 3 || values.length != 3) {
+                result = "INVALID — expected exactly three ColorPlanes values";
+            } else {
+                result = "VALID";
+                for (double value : values) {
+                    if (!Double.isFinite(value) || value <= 0) {
+                        result = "INVALID — values must be finite and positive";
+                        break;
+                    }
+                }
+            }
+            out.append("  AsShotNeutral: ").append(result).append('\n');
+        }
+
+        private double[] numericValues(Map<Integer, Entry> ifd, int tag) {
+            Entry entry = ifd.get(tag);
+            return entry == null ? null : entry.numericValues();
         }
 
         private void validateIlluminantTag(StringBuilder out, Map<Integer, Entry> ifd,
@@ -600,6 +630,19 @@ final class DngMetadataInspector {
                     } catch (IOException ignored) { values[i] = -1; }
                 }
                 return values;
+            }
+            double[] numericValues() {
+                if (type == 3) {
+                    int n = (int) Math.min(count, MAX_VALUES_TO_PRINT + 1);
+                    double[] values = new double[n];
+                    for (int i = 0; i < n; i++) {
+                        try { values[i] = u16((int) offset + i * 2); }
+                        catch (IOException e) { values[i] = Double.NaN; }
+                    }
+                    return values;
+                }
+                if (type == 5) return rationalValues();
+                return new double[0];
             }
             double[] rationalValues() {
                 if (type != 5 && type != 10) return new double[0];
