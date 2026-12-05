@@ -43,7 +43,7 @@ final class DngLosslessJpegDecoder {
         if(frame==null || scan==null) throw new IOException("SOF3 frame or SOS scan missing.");
         if(frame.width<=0 || frame.height<=0 || (long)frame.width*frame.height>MAX_PIXELS)
             throw new IOException("Unsupported or excessive SOF3 dimensions.");
-        if(scan.components.length!=frame.components) throw new IOException("Only a single interleaved scan containing every frame component is supported.");
+        if(scan.components!=frame.components) throw new IOException("Only a single interleaved scan containing every frame component is supported.");
         if(frame.components<1 || frame.components>4) throw new IOException("Unsupported component count.");
         for(int i=0;i<frame.components;i++) {
             if(frame.h[i]!=1 || frame.v[i]!=1) throw new IOException("Non-1x1 component sampling is not supported.");
@@ -70,7 +70,7 @@ final class DngLosslessJpegDecoder {
                     Arrays.fill(previous,initial);
                     Arrays.fill(current,initial);
                 }
-                for(int s=0;s<scan.components.length;s++) {
+                for(int s=0;s<scan.components;s++) {
                     int c=scan.frameIndex[s];
                     int category=tables[scan.dc[s]].decode(bits);
                     if(category>effective) throw new IOException("Difference category exceeds sample precision.");
