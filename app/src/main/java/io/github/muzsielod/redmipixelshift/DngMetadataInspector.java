@@ -189,6 +189,8 @@ final class DngMetadataInspector {
             append(out, "DefaultCropSize", 50720, ifd);
             append(out, "ActiveArea", 50829, ifd);
             append(out, "OpcodeList1", 51008, ifd);
+            append(out, "OpcodeList2", 51009, ifd);
+            append(out, "OpcodeList3", 51022, ifd);
             appendColorMetadataValidation(out, ifd);
             out.append("Pixel data layout: ").append(layoutDescription(ifd)).append('\n');
             if (first(ifd, 259, -1) == 7) {
@@ -295,7 +297,10 @@ final class DngMetadataInspector {
                                 && whiteLevelEntry != null && whiteLevelEntry.count == 1
                                 && !ifd.containsKey(50712)
                                 && !ifd.containsKey(50715)
-                                && !ifd.containsKey(50716);
+                                && !ifd.containsKey(50716)
+                                && !ifd.containsKey(51008)
+                                && !ifd.containsKey(51009)
+                                && !ifd.containsKey(51022);
                         previewWhiteLevel = previewLevelsSafe ? (double) whiteValue : null;
                     }
                 } catch (IOException e) {
