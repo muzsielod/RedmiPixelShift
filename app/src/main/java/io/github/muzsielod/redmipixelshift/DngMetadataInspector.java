@@ -49,6 +49,7 @@ final class DngMetadataInspector {
         private boolean littleEndian;
         private final Map<Integer, Entry> primary = new LinkedHashMap<>();
         private final List<Long> subIfdOffsets = new ArrayList<>();
+        private final List<Map<Integer, Entry>> subIfds = new ArrayList<>();
         private long firstIfd;
 
         Tiff(byte[] data) throws IOException {
@@ -62,11 +63,10 @@ final class DngMetadataInspector {
             if (magic != 42) throw new IOException("Invalid TIFF magic number: " + magic);
             firstIfd = u32(4);
             parseIfd(firstIfd, primary, true);
-            Entry sub = primary.get(330);
-            if (sub != null) {
-                for (long offset : sub.values()) {
-                    if (offset > 0 && offset < data.length) subIfdOffsets.add(offset);
-                }
+            for (long offset : subIfdOffsets) {
+                Map<Integer, Entry> ifd = new LinkedHashMap<>();
+                parseIfd(offset, ifd, false);
+                subIfds.add(ifd);
             }
         }
 
@@ -101,57 +101,68 @@ final class DngMetadataInspector {
 
         String report(String name, int size) {
             StringBuilder out = new StringBuilder();
-            out.append("DNG FILE: ").append(name).append('\n');
-            out.append("Container: classic TIFF, ").append(littleEndian ? "little-endian" : "big-endian").append('\n');
-            out.append("File size: ").append(size).append(" bytes\n");
-            out.append("Primary IFD offset: ").append(firstIfd).append('\n');
-            append(out, "ImageWidth", 256);
-            append(out, "ImageLength", 257);
-            append(out, "BitsPerSample", 258);
-            append(out, "Compression", 259);
-            append(out, "PhotometricInterpretation", 262);
-            append(out, "Make", 271);
-            append(out, "Model", 272);
-            append(out, "StripOffsets", 273);
-            append(out, "Orientation", 274);
-            append(out, "SamplesPerPixel", 277);
-            append(out, "RowsPerStrip", 278);
-            append(out, "StripByteCounts", 279);
-            append(out, "PlanarConfiguration", 284);
-            append(out, "CFARepeatPatternDim", 33421);
-            append(out, "CFAPattern", 33422);
-            append(out, "DNGVersion", 50706);
-            append(out, "DNGBackwardVersion", 50707);
-            append(out, "UniqueCameraModel", 50708);
-            append(out, "CFAPlaneColor", 50710);
-            append(out, "CFALayout", 50711);
-            append(out, "BlackLevelRepeatDim", 50713);
-            append(out, "BlackLevel", 50714);
-            append(out, "WhiteLevel", 50717);
-            append(out, "DefaultCropOrigin", 50719);
-            append(out, "DefaultCropSize", 50720);
-            append(out, "ActiveArea", 50829);
-            append(out, "OpcodeList1", 51008);
-            out.append("SubIFDs: ").append(subIfdOffsets.isEmpty() ? "none" : subIfdOffsets.toString()).append('\n');
-            out.append("Pixel data layout: ").append(layoutDescription()).append('\n');
-            out.append("RAW decode status: metadata only; pixel samples have NOT been decoded.\n");
+            out.append("DNG FILE: ").append(name).append('\\n');
+            out.append("Container: classic TIFF, ").append(littleEndian ? "little-endian" : "big-endian").append('\\n');
+            out.append("File size: ").append(size).append(" bytes\\n");
+            out.append("Primary IFD offset: ").append(firstIfd).append('\\n');
+            appendIfd(out, "PRIMARY IFD", primary);
+            out.append("SubIFDs: ").append(subIfdOffsets.isEmpty() ? "none" : subIfdOffsets.toString()).append('\\n');
+            for (int i = 0; i < subIfds.size(); i++) {
+                out.append("\\n--- SUBIFD ").append(i + 1).append(" @ ").append(subIfdOffsets.get(i)).append(" ---\\n");
+                appendIfd(out, "RAW/SUBIFD " + (i + 1), subIfds.get(i));
+            }
+            out.append("RAW decode status: metadata only; pixel samples have NOT been decoded.\\n");
             return out.toString();
         }
 
-        private String layoutDescription() {
-            long compression = first(259, -1);
-            long photo = first(262, -1);
-            boolean hasStrips = primary.containsKey(273) && primary.containsKey(279);
-            boolean hasTiles = primary.containsKey(324) && primary.containsKey(325);
+        private void appendIfd(StringBuilder out, String section, Map<Integer, Entry> ifd) {
+            out.append(section).append('\\n');
+            append(out, "ImageWidth", 256, ifd);
+            append(out, "ImageLength", 257, ifd);
+            append(out, "BitsPerSample", 258, ifd);
+            append(out, "Compression", 259, ifd);
+            append(out, "PhotometricInterpretation", 262, ifd);
+            append(out, "Make", 271, ifd);
+            append(out, "Model", 272, ifd);
+            append(out, "StripOffsets", 273, ifd);
+            append(out, "Orientation", 274, ifd);
+            append(out, "SamplesPerPixel", 277, ifd);
+            append(out, "RowsPerStrip", 278, ifd);
+            append(out, "StripByteCounts", 279, ifd);
+            append(out, "PlanarConfiguration", 284, ifd);
+            append(out, "TileOffsets", 324, ifd);
+            append(out, "TileByteCounts", 325, ifd);
+            append(out, "CFARepeatPatternDim", 33421, ifd);
+            append(out, "CFAPattern", 33422, ifd);
+            append(out, "DNGVersion", 50706, ifd);
+            append(out, "DNGBackwardVersion", 50707, ifd);
+            append(out, "UniqueCameraModel", 50708, ifd);
+            append(out, "CFAPlaneColor", 50710, ifd);
+            append(out, "CFALayout", 50711, ifd);
+            append(out, "BlackLevelRepeatDim", 50713, ifd);
+            append(out, "BlackLevel", 50714, ifd);
+            append(out, "WhiteLevel", 50717, ifd);
+            append(out, "DefaultCropOrigin", 50719, ifd);
+            append(out, "DefaultCropSize", 50720, ifd);
+            append(out, "ActiveArea", 50829, ifd);
+            append(out, "OpcodeList1", 51008, ifd);
+            out.append("Pixel data layout: ").append(layoutDescription(ifd)).append('\\n');
+        }
+
+        private String layoutDescription(Map<Integer, Entry> ifd) {
+            long compression = first(ifd, 259, -1);
+            long photo = first(ifd, 262, -1);
+            boolean hasStrips = ifd.containsKey(273) && ifd.containsKey(279);
+            boolean hasTiles = ifd.containsKey(324) && ifd.containsKey(325);
             String compressionName = compression == 1 ? "uncompressed" : "compression=" + compression;
             String photoName = photo == 32803 ? "CFA mosaic" : "photometric=" + photo;
             if (hasStrips) return compressionName + ", " + photoName + ", strip storage";
             if (hasTiles) return compressionName + ", " + photoName + ", tiled storage";
-            return compressionName + ", " + photoName + ", strip/tile offsets not found in primary IFD";
+            return compressionName + ", " + photoName + ", strip/tile offsets not found";
         }
 
-        private void append(StringBuilder out, String label, int tag) {
-            Entry entry = primary.get(tag);
+        private void append(StringBuilder out, String label, int tag, Map<Integer, Entry> ifd) {
+            Entry entry = ifd.get(tag);
             out.append(label).append(": ");
             if (entry == null) {
                 out.append("not present in primary IFD\n");
@@ -176,8 +187,8 @@ final class DngMetadataInspector {
             return s.append(']').toString();
         }
 
-        private long first(int tag, long fallback) {
-            Entry e = primary.get(tag);
+        private long first(Map<Integer, Entry> ifd, int tag, long fallback) {
+            Entry e = ifd.get(tag);
             if (e == null || e.count == 0) return fallback;
             long[] values = e.values();
             return values.length == 0 ? fallback : values[0];
