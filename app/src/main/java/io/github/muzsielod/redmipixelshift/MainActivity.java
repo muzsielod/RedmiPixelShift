@@ -9,6 +9,7 @@ import android.database.Cursor;
 import android.provider.OpenableColumns;
 import android.net.Uri;
 import android.graphics.Color;
+import android.graphics.Bitmap;
 import android.graphics.ImageFormat;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
@@ -18,7 +19,9 @@ import android.os.Bundle;
 import android.util.Range;
 import android.util.Size;
 import android.view.Gravity;
+import android.view.View;
 import android.widget.Button;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -38,7 +41,12 @@ public final class MainActivity extends Activity {
     private static final int SAVE_REPORT_REQUEST = 42;
     private static final int SELECT_DNG_FOLDER_REQUEST = 43;
     private static final int SELECT_DNG_FILES_REQUEST = 44;
+    private static final int SELECT_PREVIEW_DNG_REQUEST = 45;
+    private static final int SAVE_PREVIEW_REQUEST = 46;
     private TextView reportView;
+    private ImageView previewView;
+    private Button savePreviewButton;
+    private Bitmap latestPreview;
     private TextView captureStatus;
     private String latestReport = "";
     private Uri dngFolderUri;
@@ -104,6 +112,17 @@ public final class MainActivity extends Activity {
         analyzeDng.setOnClickListener(v -> chooseDngFiles());
         root.addView(analyzeDng, new LinearLayout.LayoutParams(-1, dp(48)));
 
+        Button createPreview = new Button(this);
+        createPreview.setText("Generate RGB preview from DNG");
+        createPreview.setOnClickListener(v -> choosePreviewDng());
+        root.addView(createPreview, new LinearLayout.LayoutParams(-1, dp(48)));
+
+        savePreviewButton = new Button(this);
+        savePreviewButton.setText("Save RGB preview (.jpg)");
+        savePreviewButton.setEnabled(false);
+        savePreviewButton.setOnClickListener(v -> saveRgbPreview());
+        root.addView(savePreviewButton, new LinearLayout.LayoutParams(-1, dp(48)));
+
         Button captureFour = new Button(this);
         captureFour.setText("Capture 4 RAW / DNG frames");
         captureFour.setOnClickListener(v -> startDngCapture(4));
@@ -122,13 +141,22 @@ public final class MainActivity extends Activity {
         root.addView(captureStatus, new LinearLayout.LayoutParams(-1, -2));
 
         ScrollView scroll = new ScrollView(this);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        previewView = new ImageView(this);
+        previewView.setAdjustViewBounds(true);
+        previewView.setMaxHeight(dp(360));
+        previewView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        previewView.setVisibility(View.GONE);
+        content.addView(previewView, new LinearLayout.LayoutParams(-1, -2));
         reportView = new TextView(this);
         reportView.setTextColor(Color.rgb(220, 225, 232));
         reportView.setTextSize(12.5f);
         reportView.setTypeface(android.graphics.Typeface.MONOSPACE);
         reportView.setPadding(dp(4), dp(14), dp(4), dp(24));
         reportView.setText("Waiting for camera permission…");
-        scroll.addView(reportView, new ScrollView.LayoutParams(-1, -2));
+        content.addView(reportView, new LinearLayout.LayoutParams(-1, -2));
+        scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
         setContentView(root);
     }
@@ -197,6 +225,74 @@ public final class MainActivity extends Activity {
         } catch (Exception e) {
             Toast.makeText(this, "Could not open the DNG picker: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
+    }
+
+    private void choosePreviewDng() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/x-adobe-dng", "application/octet-stream"});
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, SELECT_PREVIEW_DNG_REQUEST);
+        } catch (Exception e) {
+            Toast.makeText(this, "Could not open the DNG picker: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void saveRgbPreview() {
+        if (latestPreview == null || latestPreview.isRecycled()) {
+            Toast.makeText(this, "Generate an RGB preview first.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("image/jpeg");
+        intent.putExtra(Intent.EXTRA_TITLE, "RedmiPixelShift-RGB-preview.jpg");
+        try {
+            startActivityForResult(intent, SAVE_PREVIEW_REQUEST);
+        } catch (Exception e) {
+            Toast.makeText(this, "Could not open the image save dialog: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void generateRgbPreview(Uri uri) {
+        captureStatus.setText("Decoding DNG and rendering RGB preview…");
+        new Thread(() -> {
+            Bitmap bitmap = null;
+            try {
+                String name = queryDisplayName(uri);
+                DngMetadataInspector.Analysis analysis;
+                try (InputStream input = getContentResolver().openInputStream(uri)) {
+                    if (input == null) throw new IOException("Content provider returned no input stream.");
+                    analysis = DngMetadataInspector.analyze(input, name);
+                }
+                bitmap = DngRgbPreviewRenderer.render(analysis);
+                Bitmap completed = bitmap;
+                String report = analysis.report
+                        + "\\nRGB PREVIEW: " + completed.getWidth() + "x" + completed.getHeight()
+                        + " auto-exposed camera-space RGB; white balance and color matrices NOT applied.\n"
+                        + "Display-only black-level subtraction, common auto-exposure and sRGB transfer were applied. Original CFA samples remain unchanged.\n";
+                runOnUiThread(() -> {
+                    Bitmap previous = latestPreview;
+                    latestPreview = completed;
+                    previewView.setImageBitmap(completed);
+                    previewView.setVisibility(View.VISIBLE);
+                    savePreviewButton.setEnabled(true);
+                    latestReport = report;
+                    reportView.setText(report);
+                    captureStatus.setText("RGB preview generated — " + completed.getWidth() + "x" + completed.getHeight() + ".");
+                    if (previous != null && previous != completed && !previous.isRecycled()) previous.recycle();
+                    Toast.makeText(MainActivity.this, "RGB preview generated.", Toast.LENGTH_SHORT).show();
+                });
+            } catch (Exception e) {
+                if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
+                runOnUiThread(() -> {
+                    captureStatus.setText("RGB preview failed: " + e.getMessage());
+                    Toast.makeText(MainActivity.this, "RGB preview failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                });
+            }
+        }, "DngRgbPreview").start();
     }
 
     private void analyzeDngFiles(Intent data) {
@@ -308,6 +404,20 @@ public final class MainActivity extends Activity {
             else captureStatus.setText("DNG analysis selection cancelled.");
             return;
         }
+        if (requestCode == SELECT_PREVIEW_DNG_REQUEST) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                generateRgbPreview(data.getData());
+            } else {
+                captureStatus.setText("RGB preview selection cancelled.");
+            }
+            return;
+        }
+        if (requestCode == SAVE_PREVIEW_REQUEST) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                saveRgbPreviewTo(data.getData());
+            }
+            return;
+        }
         if (requestCode == SELECT_DNG_FOLDER_REQUEST) {
             if (resultCode == RESULT_OK && data != null && data.getData() != null) {
                 dngFolderUri = data.getData();
@@ -346,11 +456,32 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void saveRgbPreviewTo(Uri uri) {
+        if (latestPreview == null || latestPreview.isRecycled()) {
+            Toast.makeText(this, "RGB preview is no longer available.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try (OutputStream stream = getContentResolver().openOutputStream(uri, "w")) {
+            if (stream == null) throw new IOException("Unable to open the selected destination.");
+            if (!latestPreview.compress(Bitmap.CompressFormat.JPEG, 95, stream)) {
+                throw new IOException("JPEG encoder did not complete.");
+            }
+            stream.flush();
+            Toast.makeText(this, "RGB preview saved successfully.", Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "Could not save RGB preview: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
     @Override
     protected void onDestroy() {
         if (rawCapture != null) {
             rawCapture.close();
             rawCapture = null;
+        }
+        if (latestPreview != null && !latestPreview.isRecycled()) {
+            latestPreview.recycle();
+            latestPreview = null;
         }
         super.onDestroy();
     }
