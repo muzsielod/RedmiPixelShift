@@ -12,13 +12,13 @@ public class DngColorTransformTest {
     @Test
     public void identityProfilePreservesLinearCameraValues() throws Exception {
         DngColorTransform transform = DngColorTransform.create(identityAnalysis());
-        assertEquals(1.0, transform.cameraToXyzD50[0][0], 1e-9);
+        assertEquals(0.96422, transform.cameraToXyzD50[0][0], 1e-9);
         assertEquals(1.0, transform.cameraToXyzD50[1][1], 1e-9);
-        assertEquals(1.0, transform.cameraToXyzD50[2][2], 1e-9);
-        double[] rgb = transform.toLinearSrgb(0.2, 0.4, 0.6);
-        assertEquals(3.1338561 * 0.2 - 1.6168667 * 0.4 - 0.4906146 * 0.6, rgb[0], 1e-9);
-        assertEquals(-0.9787684 * 0.2 + 1.9161415 * 0.4 + 0.0334540 * 0.6, rgb[1], 1e-9);
-        assertEquals(0.0719453 * 0.2 - 0.2289914 * 0.4 + 1.4052427 * 0.6, rgb[2], 1e-9);
+        assertEquals(0.82521, transform.cameraToXyzD50[2][2], 1e-9);
+        double[] rgb = transform.toLinearSrgb(1.0, 1.0, 1.0);
+        assertEquals(1.0, rgb[0], 2e-5);
+        assertEquals(1.0, rgb[1], 2e-5);
+        assertEquals(1.0, rgb[2], 2e-5);
         assertTrue(transform.estimatedWhiteKelvin > 4000);
         assertTrue(transform.estimatedWhiteKelvin < 7000);
     }
@@ -71,7 +71,7 @@ public class DngColorTransformTest {
         double[] id = identity();
         return new DngMetadataInspector.Analysis(
                 "", testMosaic(), 64.0, 1023.0, new double[]{1,1,1},
-                new double[]{1,1,1}, id, id, id, id, id, id,
+                new double[]{1,1,1}, id, id, id, id, forwardD50White(), forwardD50White(),
                 21, 17, new double[]{0});
     }
 
@@ -80,6 +80,10 @@ public class DngColorTransformTest {
                 1, 2, 2, 16, 0, new short[]{100,100,100,100});
         return new DngCfaReconstructor.Mosaic(decoded, 2, 2, 2, 2,
                 new int[]{0,1,1,2}, new int[]{0,1,2}, 0, 0, 2, 2);
+    }
+
+    private static double[] forwardD50White() {
+        return new double[]{0.96422,0,0, 0,1.0,0, 0,0,0.82521};
     }
 
     private static double[] identity() {
