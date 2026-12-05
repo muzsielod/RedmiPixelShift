@@ -220,15 +220,15 @@ final class DngFrameRegistration {
                     .append("sample grid step=").append(SAMPLE_STEP).append(" sensor pixels.\n")
                     .append("Search range: +/-").append(SEARCH_RADIUS_SAMPLES * SAMPLE_STEP)
                     .append(" sensor pixels; subpixel peak refinement enabled.\n")
-                    .append("Peak margin: best correlation minus best distinct peak outside the immediate 3x3 peak neighbourhood; larger is more distinctive.\\n")
-                    .append("Sample grid: ").append(sampledWidth).append("x").append(sampledHeight).append("\\n")
+                    .append("Peak margin: best correlation minus best distinct peak outside the immediate 3x3 peak neighbourhood; larger is more distinctive.\n")
+                    .append("Sample grid: ").append(sampledWidth).append("x").append(sampledHeight).append("\n")
                     .append("Frame offsets are relative to Frame 1; positive X/Y means the matching content ")
                     .append("appears at a larger coordinate in that frame.\n");
             int usable = 0;
             for (FrameResult frame : frames) {
                 if (frame.usable) usable++;
                 out.append(String.format(Locale.US,
-                        "Frame %02d: offsetX=%+.3f px, offsetY=%+.3f px, correlation=%.4f, peakMargin=%.4f, %s — %s\\n",
+                        "Frame %02d: offsetX=%+.3f px, offsetY=%+.3f px, correlation=%.4f, peakMargin=%.4f, %s — %s\n",
                         frame.index + 1, frame.offsetX, frame.offsetY, frame.confidence, frame.peakMargin,
                         frame.usable ? "CANDIDATE" : "REJECT", frame.note));
             }
