@@ -12,10 +12,13 @@ public class DngColorTransformTest {
     @Test
     public void identityProfilePreservesLinearCameraValues() throws Exception {
         DngColorTransform transform = DngColorTransform.create(identityAnalysis());
+        assertEquals(1.0, transform.cameraToXyzD50[0][0], 1e-9);
+        assertEquals(1.0, transform.cameraToXyzD50[1][1], 1e-9);
+        assertEquals(1.0, transform.cameraToXyzD50[2][2], 1e-9);
         double[] rgb = transform.toLinearSrgb(0.2, 0.4, 0.6);
-        assertEquals(0.2, rgb[0], 1e-9);
-        assertEquals(0.4, rgb[1], 1e-9);
-        assertEquals(0.6, rgb[2], 1e-9);
+        assertEquals(3.1338561 * 0.2 - 1.6168667 * 0.4 - 0.4906146 * 0.6, rgb[0], 1e-9);
+        assertEquals(-0.9787684 * 0.2 + 1.9161415 * 0.4 + 0.0334540 * 0.6, rgb[1], 1e-9);
+        assertEquals(0.0719453 * 0.2 - 0.2289914 * 0.4 + 1.4052427 * 0.6, rgb[2], 1e-9);
         assertTrue(transform.estimatedWhiteKelvin > 4000);
         assertTrue(transform.estimatedWhiteKelvin < 7000);
     }
