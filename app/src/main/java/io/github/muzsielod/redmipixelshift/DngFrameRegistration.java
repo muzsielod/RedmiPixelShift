@@ -218,7 +218,7 @@ final class DngFrameRegistration {
                         frame.index + 1, frame.offsetX, frame.offsetY, frame.confidence,
                         frame.usable ? "CANDIDATE" : "REJECT", frame.note));
             }
-            out.append("Frames above diagnostic confidence threshold: ").append(usable)
+            out.append("Frames accepted as translation candidates: ").append(usable)
                     .append("/").append(frames.size()).append("\n")
                     .append("IMPORTANT: This is a translation-only diagnostic estimate, not a validated ")
                     .append("fusion transform. Rotation, perspective, rolling shutter, parallax, blur, ")
