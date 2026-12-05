@@ -22,12 +22,26 @@ final class JpegSuperResolution {
     private static final int SEARCH_RADIUS = 16;
     private static final int PATCH_HALF = 128;
     private static final double MIN_CORRELATION = 0.25;
+    private static final float[] SRGB_TO_LINEAR = new float[256];
+    private static final int[] LINEAR_TO_SRGB = new int[65536];
+    static {
+        for(int i=0;i<256;i++) {
+            double v=i/255.0;
+            SRGB_TO_LINEAR[i]=(float)(v<=0.04045?v/12.92:Math.pow((v+0.055)/1.055,2.4));
+        }
+        for(int i=0;i<65536;i++) {
+            double v=i/65535.0;
+            double s=v<=0.0031308?v*12.92:1.055*Math.pow(v,1.0/2.4)-0.055;
+            LINEAR_TO_SRGB[i]=(int)Math.max(0,Math.min(255,Math.round(s*255.0)));
+        }
+    }
 
     private JpegSuperResolution() {}
 
     static Result process(List<Uri> uris, ContentResolver resolver) throws IOException {
         if (uris == null || uris.size() < 2 || uris.size() > 8)
             throw new IOException("Select 2–8 JPEG frames.");
+        long processingStarted=System.nanoTime();
         Bitmap reference = decode(resolver, uris.get(0));
         Bitmap output = null;
         byte[] referenceGray = null;
@@ -94,6 +108,8 @@ final class JpegSuperResolution {
             lines.add("Observed translation span: X="+String.format(java.util.Locale.US,"%.2f",phaseX)+
                     " px, Y="+String.format(java.util.Locale.US,"%.2f",phaseY)+" px.");
             lines.add("Frames combined: "+fused+"/"+uris.size()+".");
+            long elapsedMs=(System.nanoTime()-processingStarted)/1_000_000L;
+            lines.add("Processing time: "+(elapsedMs/1000.0)+" seconds.");
             lines.add("Important: 2× dimensions do not guarantee 4× resolved detail. Actual gain depends on sub-pixel diversity, lens sharpness, motion and JPEG processing. Translation-only registration cannot correct rotation, parallax, rolling shutter or moving subjects.");
             return new Result(output,lines.toString(),fused);
         } catch (IOException | RuntimeException | OutOfMemoryError e) {
@@ -233,10 +249,15 @@ final class JpegSuperResolution {
     }
 
     private static int average(int a,int b,int count) {
-        int r=((((a>>>16)&255)*count)+((b>>>16)&255))/(count+1);
-        int g=((((a>>>8)&255)*count)+((b>>>8)&255))/(count+1);
-        int bl=(((a&255)*count)+(b&255))/(count+1);
+        int r=averageChannel((a>>>16)&255,(b>>>16)&255,count);
+        int g=averageChannel((a>>>8)&255,(b>>>8)&255,count);
+        int bl=averageChannel(a&255,b&255,count);
         return 0xff000000|(r<<16)|(g<<8)|bl;
+    }
+    private static int averageChannel(int a,int b,int count) {
+        double linear=(SRGB_TO_LINEAR[a]*count+SRGB_TO_LINEAR[b])/(count+1.0);
+        int index=(int)Math.max(0,Math.min(65535,Math.round(linear*65535.0)));
+        return LINEAR_TO_SRGB[index];
     }
 
     private static final class Warp {
