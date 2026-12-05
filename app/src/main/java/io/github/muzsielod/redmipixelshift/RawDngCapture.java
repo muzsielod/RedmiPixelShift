@@ -121,7 +121,7 @@ final class RawDngCapture {
             imageReader = ImageReader.newInstance(rawSize.getWidth(), rawSize.getHeight(),
                     android.graphics.ImageFormat.RAW_SENSOR, 2);
             imageReader.setOnImageAvailableListener(this::onImageAvailable, cameraHandler);
-            listener.onStatus("Opening rear camera " + cameraId + " at " +
+            postStatus("Opening rear camera " + cameraId + " at " +
                     rawSize.getWidth() + "×" + rawSize.getHeight() + " RAW…");
             manager.openCamera(cameraId, new CameraDevice.StateCallback() {
                 @Override public void onOpened(CameraDevice device) {
@@ -178,7 +178,7 @@ final class RawDngCapture {
                                 }
                                 meteringPending = true;
                                 captureNext();
-                                listener.onStatus("Metering and focusing…");
+                                postStatus("Metering and focusing…");
                             } catch (Exception e) {
                                 fail("Could not configure RAW capture request: " + describe(e));
                             }
@@ -259,14 +259,15 @@ final class RawDngCapture {
             meteringResult = result;
             image.close();
             configureLockedCapture();
-            listener.onStatus("Exposure/focus baseline acquired. Capturing " + requestedFrames + " DNG frames…");
+            postStatus("Exposure/focus baseline acquired. Capturing " + requestedFrames + " DNG frames…");
             captureNext();
             return;
         }
         final int frameNumber = completedFrames + 1;
         final String filename = filePrefix + String.format(Locale.US, "_%02d.dng", frameNumber);
-        listener.onStatus("Writing DNG " + frameNumber + "/" + requestedFrames + "…");
-        writer.execute(() -> {
+        postStatus("Writing DNG " + frameNumber + "/" + requestedFrames + "…");
+        try {
+            writer.execute(() -> {
             String detail;
             try {
                 writeDng(filename, result, image);
@@ -287,7 +288,11 @@ final class RawDngCapture {
             } catch (Exception e) {
                 mainHandler.post(() -> fail("DNG frame " + frameNumber + " could not be saved: " + describe(e)));
             }
-        });
+            });
+        } catch (RuntimeException rejected) {
+            image.close();
+            fail("DNG writer was no longer available: " + describe(rejected));
+        }
     }
 
     private void configureLockedCapture() {
@@ -406,7 +411,7 @@ final class RawDngCapture {
 
     private void postStatus(String message) {
         mainHandler.post(() -> {
-            if (!activity.isFinishing() && !activity.isDestroyed()) listener.onStatus(message);
+            if (!activity.isFinishing() && !activity.isDestroyed()) postStatus(message);
         });
     }
 
