@@ -31,7 +31,7 @@ public class DngEdgeAwareDemosaicerTest {
     @Test
     public void rejectsNonBayerCfaPattern() throws Exception {
         DngCfaReconstructor.Mosaic mosaic = mosaicWithPattern(
-                8, 8, new int[]{0, 1, 1, 2});
+                8, 8, new int[]{0, 1, 2, 2});
         try {
             DngEdgeAwareDemosaicer.process(mosaic, (y, r, g, b) -> fail("Unsupported CFA must not render."));
             fail("Expected unsupported CFA error.");
