@@ -202,28 +202,33 @@ final class JpegSuperResolution {
     }
 
     private static void addSamples(Bitmap output,byte[] counts,Bitmap moving,
-            Warp warp,int[] sourceRow,int[] outputRow) {
+            Warp warp,int[] sourceRow,int[] unusedOutputRow) {
         int w=moving.getWidth(),h=moving.getHeight(),ow=output.getWidth(),oh=output.getHeight();
+        double minDy=warp.minimumDy(),maxDy=warp.maximumDy();
+        int maxRows=(int)Math.ceil(2.0*(maxDy-minDy))+4;
+        int[][] outputRows=new int[Math.max(4,maxRows)][ow];
         for(int y=0;y<h;y++) {
+            int minOy=Math.max(0,(int)Math.floor(2.0*(y-maxDy))-1);
+            int maxOy=Math.min(oh-1,(int)Math.ceil(2.0*(y-minDy))+1);
+            if(maxOy<minOy)continue;
+            int rowCount=maxOy-minOy+1;
+            if(rowCount>outputRows.length)throw new IllegalStateException("Local motion field exceeded its row buffer.");
+            for(int k=0;k<rowCount;k++) output.getPixels(outputRows[k],0,ow,0,minOy+k,ow,1);
             moving.getPixels(sourceRow,0,w,0,y,w,1);
-            double[] localDy=warp.rowDisplacements(y);
-            int oy=(int)Math.round(2.0*(y-localDy[0]));
-            if(oy<0||oy>=oh)continue;
-            output.getPixels(outputRow,0,ow,0,oy,ow,1);
-            boolean changed=false;
             for(int x=0;x<w;x++) {
-                double localDx=warp.dxAt(x,y);
+                double localDx=warp.dxAt(x,y),localDy=warp.dyAt(x,y);
                 int ox=(int)Math.round(2.0*(x-localDx));
-                if(ox<0||ox>=ow)continue;
+                int oy=(int)Math.round(2.0*(y-localDy));
+                if(ox<0||ox>=ow||oy<minOy||oy>maxOy)continue;
                 int index=oy*ow+ox;
                 int count=counts[index]&255;
                 int p=sourceRow[x];
-                if(count==0) outputRow[ox]=p;
-                else if(count<8) outputRow[ox]=average(outputRow[ox],p,count);
+                int[] destinationRow=outputRows[oy-minOy];
+                if(count==0) destinationRow[ox]=p;
+                else if(count<8) destinationRow[ox]=average(destinationRow[ox],p,count);
                 if(count<8) counts[index]=(byte)(count+1);
-                changed=true;
             }
-            if(changed)output.setPixels(outputRow,0,ow,0,oy,ow,1);
+            for(int k=0;k<rowCount;k++) output.setPixels(outputRows[k],0,ow,0,minOy+k,ow,1);
         }
     }
 
@@ -241,8 +246,15 @@ final class JpegSuperResolution {
             this.dx=dx; this.dy=dy; this.width=width; this.height=height;
         }
         double dxAt(double x,double y) { return interpolate(dx,x,y); }
-        double[] rowDisplacements(double y) {
-            return new double[]{interpolate(dy,0,y)};
+        double minimumDy() {
+            double value=Double.POSITIVE_INFINITY;
+            for(double[] row:dy) for(double v:row) value=Math.min(value,v);
+            return value;
+        }
+        double maximumDy() {
+            double value=Double.NEGATIVE_INFINITY;
+            for(double[] row:dy) for(double v:row) value=Math.max(value,v);
+            return value;
         }
         private double interpolate(double[][] values,double x,double y) {
             double gx=x/(width*0.25)-1.0, gy=y/(height*0.25)-1.0;
