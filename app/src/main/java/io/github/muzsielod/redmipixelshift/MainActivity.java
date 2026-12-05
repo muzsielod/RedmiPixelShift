@@ -64,11 +64,9 @@ public final class MainActivity extends Activity {
         String savedFolder = getPreferences(MODE_PRIVATE).getString("dng_folder_uri", null);
         if (savedFolder != null) dngFolderUri = Uri.parse(savedFolder);
         captureStatus.setText(dngFolderUri == null ? "DNG folder: not selected" : "DNG folder: selected");
-        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-            refreshReport();
-        } else {
+        reportView.setText("Ready. Capture a RAW sequence, then fuse its DNG frames into one image.");
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.CAMERA}, CAMERA_PERMISSION_REQUEST);
-            reportView.setText("Camera permission is required to inspect the device's Camera2 capabilities.");
         }
     }
 
@@ -87,49 +85,15 @@ public final class MainActivity extends Activity {
         root.addView(title, new LinearLayout.LayoutParams(-1, dp(44)));
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Stage 1  /  Camera hardware investigation");
+        subtitle.setText("Multi-frame RAW fusion prototype");
         subtitle.setTextColor(Color.rgb(155, 165, 180));
         subtitle.setTextSize(13);
         root.addView(subtitle, new LinearLayout.LayoutParams(-1, dp(30)));
-
-        Button refresh = new Button(this);
-        refresh.setText("Refresh camera report");
-        refresh.setOnClickListener(v -> {
-            if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) refreshReport();
-            else requestPermissions(new String[]{Manifest.permission.CAMERA}, CAMERA_PERMISSION_REQUEST);
-        });
-        root.addView(refresh, new LinearLayout.LayoutParams(-1, dp(52)));
-
-        Button save = new Button(this);
-        save.setText("Save report (.txt)");
-        save.setOnClickListener(v -> saveReport());
-        root.addView(save, new LinearLayout.LayoutParams(-1, dp(52)));
 
         Button chooseFolder = new Button(this);
         chooseFolder.setText("Choose DNG save folder");
         chooseFolder.setOnClickListener(v -> chooseDngFolder());
         root.addView(chooseFolder, new LinearLayout.LayoutParams(-1, dp(48)));
-
-        Button analyzeDng = new Button(this);
-        analyzeDng.setText("Analyze / register selected DNG frames");
-        analyzeDng.setOnClickListener(v -> chooseDngFiles());
-        root.addView(analyzeDng, new LinearLayout.LayoutParams(-1, dp(48)));
-
-        Button fuseFrames = new Button(this);
-        fuseFrames.setText("Create fused image from selected DNGs");
-        fuseFrames.setOnClickListener(v -> { fusionSelection = true; chooseDngFiles(); });
-        root.addView(fuseFrames, new LinearLayout.LayoutParams(-1, dp(48)));
-
-        Button createPreview = new Button(this);
-        createPreview.setText("Generate RGB preview from DNG");
-        createPreview.setOnClickListener(v -> choosePreviewDng());
-        root.addView(createPreview, new LinearLayout.LayoutParams(-1, dp(48)));
-
-        savePreviewButton = new Button(this);
-        savePreviewButton.setText("Save RGB preview (.jpg)");
-        savePreviewButton.setEnabled(false);
-        savePreviewButton.setOnClickListener(v -> saveRgbPreview());
-        root.addView(savePreviewButton, new LinearLayout.LayoutParams(-1, dp(48)));
 
         Button captureFour = new Button(this);
         captureFour.setText("Capture 4 RAW / DNG frames");
@@ -140,6 +104,20 @@ public final class MainActivity extends Activity {
         captureEight.setText("Capture 8 RAW / DNG frames");
         captureEight.setOnClickListener(v -> startDngCapture(8));
         root.addView(captureEight, new LinearLayout.LayoutParams(-1, dp(48)));
+
+        Button fuseFrames = new Button(this);
+        fuseFrames.setText("Create fused image from selected DNGs");
+        fuseFrames.setOnClickListener(v -> {
+            fusionSelection = true;
+            chooseDngFiles();
+        });
+        root.addView(fuseFrames, new LinearLayout.LayoutParams(-1, dp(48)));
+
+        savePreviewButton = new Button(this);
+        savePreviewButton.setText("Save fused JPEG");
+        savePreviewButton.setEnabled(false);
+        savePreviewButton.setOnClickListener(v -> saveRgbPreview());
+        root.addView(savePreviewButton, new LinearLayout.LayoutParams(-1, dp(48)));
 
         captureStatus = new TextView(this);
         captureStatus.setTextColor(Color.rgb(155, 210, 170));
@@ -162,7 +140,7 @@ public final class MainActivity extends Activity {
         reportView.setTextSize(12.5f);
         reportView.setTypeface(android.graphics.Typeface.MONOSPACE);
         reportView.setPadding(dp(4), dp(14), dp(4), dp(24));
-        reportView.setText("Waiting for camera permission…");
+        reportView.setText("Ready for RAW capture.");
         content.addView(reportView, new LinearLayout.LayoutParams(-1, -2));
         scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
@@ -173,7 +151,6 @@ public final class MainActivity extends Activity {
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
         if (requestCode == CAMERA_PERMISSION_REQUEST && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
-            refreshReport();
             if (pendingFrameCount > 0) {
                 int count = pendingFrameCount;
                 pendingFrameCount = 0;
