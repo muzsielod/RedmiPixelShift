@@ -147,6 +147,17 @@ final class DngMetadataInspector {
             append(out, "ActiveArea", 50829, ifd);
             append(out, "OpcodeList1", 51008, ifd);
             out.append("Pixel data layout: ").append(layoutDescription(ifd)).append('\n');
+            if (first(ifd, 259, -1) == 7) {
+                Entry stripOffset = ifd.get(273);
+                Entry stripCount = ifd.get(279);
+                if (stripOffset != null && stripCount != null) {
+                    long[] offsets = stripOffset.values();
+                    long[] counts = stripCount.values();
+                    if (offsets.length > 0 && counts.length > 0) {
+                        out.append("JPEG stream: ").append(DngLosslessJpegInspector.inspect(data, offsets[0], counts[0])).append('\n');
+                    }
+                }
+            }
         }
 
         private String layoutDescription(Map<Integer, Entry> ifd) {
@@ -172,8 +183,7 @@ final class DngMetadataInspector {
                 out.append(entry.ascii()).append('\n');
                 return;
             }
-            long[] values = entry.values();
-            out.append(format(values, entry.count)).append('\n');
+            out.append(entry.formatValues()).append('\n');
         }
 
         private String format(long[] values, long count) {
@@ -246,6 +256,32 @@ final class DngMetadataInspector {
                     } catch (IOException ignored) { values[i] = -1; }
                 }
                 return values;
+            }
+            String formatValues() {
+                if (type == 5 || type == 10) {
+                    int n = (int) Math.min(count, MAX_VALUES_TO_PRINT);
+                    StringBuilder result = new StringBuilder("[");
+                    for (int i = 0; i < n; i++) {
+                        if (i > 0) result.append(", ");
+                        int p = (int) offset + i * 8;
+                        try {
+                            long numerator = u32(p);
+                            long denominator = u32(p + 4);
+                            if (type == 10) {
+                                numerator = (int) numerator;
+                                denominator = (int) denominator;
+                            }
+                            result.append(numerator).append('/').append(denominator);
+                            if (denominator != 0) result.append(" (")
+                                    .append(String.format(java.util.Locale.US, "%.6f", numerator / (double) denominator)).append(')');
+                        } catch (IOException e) {
+                            result.append("invalid");
+                        }
+                    }
+                    if (count > n) result.append(", … (").append(count).append(" values)");
+                    return result.append(']').toString();
+                }
+                return format(values(), count);
             }
             String ascii() {
                 int n = Math.min(byteCount, 256);
