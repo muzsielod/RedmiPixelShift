@@ -43,6 +43,14 @@ final class DngLosslessJpegDecoder {
         if(frame==null || scan==null) throw new IOException("SOF3 frame or SOS scan missing.");
         if(frame.width<=0 || frame.height<=0 || (long)frame.width*frame.height>MAX_PIXELS)
             throw new IOException("Unsupported or excessive SOF3 dimensions.");
+        for(int i=0;i<scan.components;i++) {
+            int id=scan.frameIndex[i], resolved=-1;
+            for(int j=0;j<frame.components;j++) if(frame.ids[j]==id) resolved=j;
+            if(resolved<0) throw new IOException("SOS references unknown frame component ID " + id + ".");
+            for(int j=0;j<i;j++) if(scan.frameIndex[j]==resolved)
+                throw new IOException("Duplicate component in SOS scan.");
+            scan.frameIndex[i]=resolved;
+        }
         if(scan.components!=frame.components) throw new IOException("Only a single interleaved scan containing every frame component is supported.");
         if(frame.components<1 || frame.components>4) throw new IOException("Unsupported component count.");
         for(int i=0;i<frame.components;i++) {
