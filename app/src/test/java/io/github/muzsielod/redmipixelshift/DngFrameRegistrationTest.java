@@ -14,6 +14,7 @@ public class DngFrameRegistrationTest {
                 DngFrameRegistration.analyze(Arrays.asList(reference, shifted));
         DngFrameRegistration.FrameResult frame = result.frames.get(1);
         assertTrue("correlation should be useful: " + frame.confidence, frame.confidence > 0.8);
+        assertTrue("distinct peak should be separated: " + frame.peakMargin, frame.peakMargin > 0.01);
         assertEquals(2.0, frame.offsetX, 0.35);
         assertEquals(0.0, frame.offsetY, 0.35);
         assertTrue(frame.usable);

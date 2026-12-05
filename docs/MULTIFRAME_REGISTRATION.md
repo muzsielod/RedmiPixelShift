@@ -14,6 +14,7 @@ This milestone adds a first, diagnostic-only translation estimate for a selected
 ## Interpretation
 
 Frame 1 is the reference and is assigned (0,0). Other offsets describe the candidate translation that best aligns the selected green-phase samples with the reference. Correlation is a diagnostic confidence score, not a probability.
+The report also includes `peakMargin`: the best correlation minus the strongest distinct peak outside the immediate 3x3 neighbourhood of the winning peak. A larger margin indicates a more distinctive match; a small margin suggests competing alignments. This is diagnostic only and is not yet used as an automatic acceptance threshold.
 
 The current implementation is intentionally limited to translation. It does not estimate rotation, scale, perspective, rolling-shutter deformation or local optical flow. It does not detect or remove moving objects, estimate blur, resample pixels, fuse frames or produce a higher-resolution image.
 
