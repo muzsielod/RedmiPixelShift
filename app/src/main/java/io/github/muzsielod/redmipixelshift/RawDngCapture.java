@@ -17,6 +17,7 @@ import android.media.ImageReader;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.Looper;
 import android.provider.DocumentsContract;
 import android.util.Range;
 import android.util.Size;
@@ -71,8 +72,8 @@ final class RawDngCapture {
     private long captureToken;
     private boolean capturePending;
     private boolean meteringPending;
-    private boolean finished;
-    private boolean cleaned;
+    private volatile boolean finished;
+    private volatile boolean cleaned;
 
     RawDngCapture(Activity activity, Uri treeUri, Listener listener) {
         this.activity = activity;
@@ -91,7 +92,7 @@ final class RawDngCapture {
         cameraThread = new HandlerThread("RedmiPixelShift-Camera");
         cameraThread.start();
         cameraHandler = new Handler(cameraThread.getLooper());
-        listener.onStatus("Inspecting rear RAW camera…");
+        postStatus("Inspecting rear RAW camera…");
         try {
             CameraManager manager = (CameraManager) activity.getSystemService(Activity.CAMERA_SERVICE);
             for (String id : manager.getCameraIdList()) {
@@ -199,6 +200,7 @@ final class RawDngCapture {
             session.capture(requestBuilder.build(), new CameraCaptureSession.CaptureCallback() {
                 @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest request,
                                                           TotalCaptureResult result) {
+                    if (finished) return;
                     Long timestamp = result.get(android.hardware.camera2.CaptureResult.SENSOR_TIMESTAMP);
                     if (timestamp == null) {
                         fail("Camera result did not contain SENSOR_TIMESTAMP; cannot safely pair RAW pixels with metadata.");
@@ -209,6 +211,7 @@ final class RawDngCapture {
                 }
                 @Override public void onCaptureFailed(CameraCaptureSession s, CaptureRequest request,
                                                       CaptureFailure failure) {
+                    if (finished) return;
                     fail("RAW capture request failed (reason " + failure.getReason() +
                             ", wasImageCaptured=" + failure.wasImageCaptured() + ").");
                 }
@@ -228,6 +231,7 @@ final class RawDngCapture {
         try {
             image = reader.acquireNextImage();
             if (image == null) return;
+            if (finished) { image.close(); return; }
             long timestamp = image.getTimestamp();
             images.put(timestamp, image);
             pairAvailable(timestamp);
@@ -238,6 +242,12 @@ final class RawDngCapture {
     }
 
     private void pairAvailable(long timestamp) {
+        if (finished) {
+            Image stale = images.remove(timestamp);
+            results.remove(timestamp);
+            if (stale != null) stale.close();
+            return;
+        }
         TotalCaptureResult result = results.get(timestamp);
         Image image = images.get(timestamp);
         if (result == null || image == null) return;
@@ -270,8 +280,8 @@ final class RawDngCapture {
                         finished = true;
                         listener.onComplete(new ArrayList<>(diagnostics));
                         cleanup();
-                    } else {
-                        captureNext();
+                    } else if (cameraHandler != null) {
+                        cameraHandler.post(this::captureNext);
                     }
                 });
             } catch (Exception e) {
@@ -394,6 +404,12 @@ final class RawDngCapture {
         }
     }
 
+    private void postStatus(String message) {
+        mainHandler.post(() -> {
+            if (!activity.isFinishing() && !activity.isDestroyed()) listener.onStatus(message);
+        });
+    }
+
     private void fail(String message) {
         if (finished) return;
         finished = true;
@@ -409,15 +425,25 @@ final class RawDngCapture {
     private void cleanup() {
         if (cleaned) return;
         cleaned = true;
-        for (Image image : images.values()) image.close();
-        images.clear();
-        results.clear();
-        if (session != null) { try { session.close(); } catch (Exception ignored) {} session = null; }
-        if (camera != null) { try { camera.close(); } catch (Exception ignored) {} camera = null; }
-        if (imageReader != null) { try { imageReader.close(); } catch (Exception ignored) {} imageReader = null; }
-        if (cameraThread != null) {
-            cameraThread.quitSafely();
-            cameraThread = null;
+        Runnable releaseCameraResources = () -> {
+            for (Image image : images.values()) {
+                try { image.close(); } catch (Exception ignored) {}
+            }
+            images.clear();
+            results.clear();
+            if (session != null) { try { session.close(); } catch (Exception ignored) {} session = null; }
+            if (camera != null) { try { camera.close(); } catch (Exception ignored) {} camera = null; }
+            if (imageReader != null) { try { imageReader.close(); } catch (Exception ignored) {} imageReader = null; }
+            if (cameraThread != null) {
+                cameraThread.quitSafely();
+                cameraThread = null;
+            }
+        };
+        Handler handler = cameraHandler;
+        if (handler != null && Looper.myLooper() != handler.getLooper()) {
+            if (!handler.post(releaseCameraResources)) releaseCameraResources.run();
+        } else {
+            releaseCameraResources.run();
         }
         writer.shutdown();
     }
