@@ -234,9 +234,11 @@ final class RawDngCapture {
     }
 
     private void pairAvailable(long timestamp) {
-        TotalCaptureResult result = results.remove(timestamp);
-        Image image = images.remove(timestamp);
+        TotalCaptureResult result = results.get(timestamp);
+        Image image = images.get(timestamp);
         if (result == null || image == null) return;
+        results.remove(timestamp);
+        images.remove(timestamp);
         capturePending = false;
         if (meteringPending) {
             meteringPending = false;
@@ -286,11 +288,6 @@ final class RawDngCapture {
                 requestBuilder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF);
                 requestBuilder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure);
                 requestBuilder.set(CaptureRequest.SENSOR_SENSITIVITY, iso);
-                Long maxFrame = characteristics.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION);
-                long frameDuration = Math.max(exposure, maxFrame == null ? exposure : Math.min(maxFrame, 33_333_333L));
-                if (supports(CaptureRequest.SENSOR_FRAME_DURATION)) {
-                    requestBuilder.set(CaptureRequest.SENSOR_FRAME_DURATION, frameDuration);
-                }
             } else {
                 if (supports(CaptureRequest.CONTROL_AE_LOCK)
                         && Boolean.TRUE.equals(characteristics.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE))) {
