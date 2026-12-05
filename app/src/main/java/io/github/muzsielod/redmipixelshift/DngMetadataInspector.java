@@ -111,7 +111,8 @@ final class DngMetadataInspector {
                 out.append("\n--- SUBIFD ").append(i + 1).append(" @ ").append(subIfdOffsets.get(i)).append(" ---\n");
                 appendIfd(out, "RAW/SUBIFD " + (i + 1), subIfds.get(i));
             }
-            out.append("RAW decode status: metadata only; pixel samples have NOT been decoded.\n");
+            out.append("RAW decode scope: supported lossless-JPEG strips are decoded for validation only.\\n");
+            out.append("CFA reconstruction/demosaicing: NOT performed.\\n");
             return out.toString();
         }
 
