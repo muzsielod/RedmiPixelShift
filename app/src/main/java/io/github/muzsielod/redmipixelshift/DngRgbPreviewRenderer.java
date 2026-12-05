@@ -15,7 +15,7 @@ import java.io.IOException;
 final class DngRgbPreviewRenderer {
     private static final int HISTOGRAM_SIZE = 1 << 16;
     private static final double HISTOGRAM_MAX = 16.0;
-    private static final double PREVIEW_WHITE_TARGET = 0.90;
+    private static final double PREVIEW_WHITE_TARGET = 0.35;
     private static final double[] SRGB_LUMA = {0.2126, 0.7152, 0.0722};
 
     private DngRgbPreviewRenderer() {}
