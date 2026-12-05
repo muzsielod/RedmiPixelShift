@@ -130,7 +130,7 @@ final class JpegSuperResolution {
         return gray;
     }
 
-    private static Estimate estimate(byte[] a,byte[] b,int width,int height) {
+    static Estimate estimate(byte[] a,byte[] b,int width,int height) {
         int cx=width/2,cy=height/2;
         double best=-2; int bestX=0,bestY=0;
         double[][] scores=new double[SEARCH_RADIUS*2+1][SEARCH_RADIUS*2+1];
@@ -209,7 +209,7 @@ final class JpegSuperResolution {
         final Bitmap bitmap; final String report; final int fusedFrames;
         Result(Bitmap bitmap,String report,int fusedFrames){this.bitmap=bitmap;this.report=report;this.fusedFrames=fusedFrames;}
     }
-    private static final class Estimate {
+    static final class Estimate {
         final double dx,dy,score;
         Estimate(double dx,double dy,double score){this.dx=dx;this.dy=dy;this.score=score;}
     }
