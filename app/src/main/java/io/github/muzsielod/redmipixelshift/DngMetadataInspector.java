@@ -374,19 +374,8 @@ final class DngMetadataInspector {
             Entry entry = ifd.get(50978);
             if (entry == null) return;
             double[] values = entry.doubleValues();
-            String result;
-            if (entry.type != 12) result = "INVALID — expected TIFF DOUBLE type";
-            else if (entry.count < 2 || (entry.count & 1) != 0 || values.length != entry.count) {
-                result = "INVALID — expected an even number of scale/offset values";
-            } else {
-                result = "VALID — " + values.length + " finite, non-negative values";
-                for (double value : values) {
-                    if (!Double.isFinite(value) || value < 0) {
-                        result = "INVALID — values must be finite and non-negative";
-                        break;
-                    }
-                }
-            }
+            String result = DngColorMetadataValidator.validateNoiseProfile(
+                    entry.type, entry.count, values);
             out.append("  NoiseProfile: ").append(result).append('\n');
         }
 
