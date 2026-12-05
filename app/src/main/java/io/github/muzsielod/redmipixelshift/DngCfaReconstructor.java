@@ -226,6 +226,10 @@ final class DngCfaReconstructor {
             this.activeRight = activeRight;
         }
 
+        int precision() {
+            return decoded.precision;
+        }
+
         int sampleAt(int x, int y) {
             if (x < 0 || x >= width || y < 0 || y >= height) {
                 throw new IndexOutOfBoundsException("CFA coordinate outside raster.");
