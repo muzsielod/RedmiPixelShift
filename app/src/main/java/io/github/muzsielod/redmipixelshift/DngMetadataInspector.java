@@ -32,7 +32,11 @@ final class DngMetadataInspector {
         Tiff tiff = new Tiff(data);
         String report = tiff.report(displayName, data.length);
         return new Analysis(report, tiff.previewMosaic,
-                tiff.previewBlackLevel, tiff.previewWhiteLevel, tiff.previewAsShotNeutral);
+                tiff.previewBlackLevel, tiff.previewWhiteLevel, tiff.previewAsShotNeutral,
+                tiff.previewAnalogBalance, tiff.previewColorMatrix1, tiff.previewColorMatrix2,
+                tiff.previewCameraCalibration1, tiff.previewCameraCalibration2,
+                tiff.previewForwardMatrix1, tiff.previewForwardMatrix2,
+                tiff.previewIlluminant1, tiff.previewIlluminant2, tiff.previewBaselineExposure);
     }
 
     static final class Analysis {
@@ -41,14 +45,43 @@ final class DngMetadataInspector {
         final Double blackLevel;
         final Double whiteLevel;
         final double[] asShotNeutral;
+        final double[] analogBalance;
+        final double[] colorMatrix1;
+        final double[] colorMatrix2;
+        final double[] cameraCalibration1;
+        final double[] cameraCalibration2;
+        final double[] forwardMatrix1;
+        final double[] forwardMatrix2;
+        final Integer calibrationIlluminant1;
+        final Integer calibrationIlluminant2;
+        final double[] baselineExposure;
 
         Analysis(String report, DngCfaReconstructor.Mosaic mosaic,
-                Double blackLevel, Double whiteLevel, double[] asShotNeutral) {
+                Double blackLevel, Double whiteLevel, double[] asShotNeutral,
+                double[] analogBalance, double[] colorMatrix1, double[] colorMatrix2,
+                double[] cameraCalibration1, double[] cameraCalibration2,
+                double[] forwardMatrix1, double[] forwardMatrix2,
+                Integer calibrationIlluminant1, Integer calibrationIlluminant2,
+                double[] baselineExposure) {
             this.report = report;
             this.mosaic = mosaic;
             this.blackLevel = blackLevel;
             this.whiteLevel = whiteLevel;
-            this.asShotNeutral = asShotNeutral == null ? null : asShotNeutral.clone();
+            this.asShotNeutral = copy(asShotNeutral);
+            this.analogBalance = copy(analogBalance);
+            this.colorMatrix1 = copy(colorMatrix1);
+            this.colorMatrix2 = copy(colorMatrix2);
+            this.cameraCalibration1 = copy(cameraCalibration1);
+            this.cameraCalibration2 = copy(cameraCalibration2);
+            this.forwardMatrix1 = copy(forwardMatrix1);
+            this.forwardMatrix2 = copy(forwardMatrix2);
+            this.calibrationIlluminant1 = calibrationIlluminant1;
+            this.calibrationIlluminant2 = calibrationIlluminant2;
+            this.baselineExposure = copy(baselineExposure);
+        }
+
+        private static double[] copy(double[] values) {
+            return values == null ? null : values.clone();
         }
     }
 
@@ -131,6 +164,12 @@ final class DngMetadataInspector {
         private Double previewBlackLevel;
         private Double previewWhiteLevel;
         private double[] previewAsShotNeutral;
+        private double[] previewAnalogBalance;
+        private double[] previewColorMatrix1, previewColorMatrix2;
+        private double[] previewCameraCalibration1, previewCameraCalibration2;
+        private double[] previewForwardMatrix1, previewForwardMatrix2;
+        private Integer previewIlluminant1, previewIlluminant2;
+        private double[] previewBaselineExposure;
 
         Tiff(byte[] data) throws IOException {
             this.data = data;
@@ -351,6 +390,16 @@ final class DngMetadataInspector {
                         previewMosaic = mosaic;
                         previewBlackLevel = blackLevel;
                         previewAsShotNeutral = numericValues(ifd, 50728);
+                        previewAnalogBalance = numericValues(ifd, 50727);
+                        previewColorMatrix1 = rationalValues(ifd, 50721);
+                        previewColorMatrix2 = rationalValues(ifd, 50722);
+                        previewCameraCalibration1 = rationalValues(ifd, 50723);
+                        previewCameraCalibration2 = rationalValues(ifd, 50724);
+                        previewForwardMatrix1 = rationalValues(ifd, 50964);
+                        previewForwardMatrix2 = rationalValues(ifd, 50965);
+                        previewIlluminant1 = integerValue(ifd, 50778);
+                        previewIlluminant2 = integerValue(ifd, 50779);
+                        previewBaselineExposure = rationalValues(ifd, 50730);
                         int opcodeList1Count = skippableOpcodeCount(ifd, 51008);
                         int opcodeList2Count = skippableOpcodeCount(ifd, 51009);
                         int opcodeList3Count = skippableOpcodeCount(ifd, 51022);
@@ -514,6 +563,22 @@ final class DngMetadataInspector {
         private double[] numericValues(Map<Integer, Entry> ifd, int tag) {
             Entry entry = ifd.get(tag);
             return entry == null ? null : entry.numericValues();
+        }
+
+        private double[] rationalValues(Map<Integer, Entry> ifd, int tag) {
+            Entry entry = ifd.get(tag);
+            if (entry == null || (entry.type != 5 && entry.type != 10)
+                    || entry.count > 16) return null;
+            double[] values = entry.rationalValues();
+            return values.length == entry.count ? values : null;
+        }
+
+        private Integer integerValue(Map<Integer, Entry> ifd, int tag) {
+            Entry entry = ifd.get(tag);
+            if (entry == null || entry.count != 1
+                    || (entry.type != 3 && entry.type != 4)) return null;
+            long value = first(ifd, tag, -1);
+            return value < 0 || value > Integer.MAX_VALUE ? null : (int) value;
         }
 
         private void validateIlluminantTag(StringBuilder out, Map<Integer, Entry> ifd,
