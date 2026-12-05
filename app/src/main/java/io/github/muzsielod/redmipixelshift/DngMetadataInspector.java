@@ -12,9 +12,9 @@ import java.util.Map;
 /**
  * Bounded, read-only TIFF/DNG metadata inspector.
  *
- * This performs bounded, read-only decoding of supported lossless-JPEG DNG strips.
- * It reports component samples for validation but deliberately does not map them
- * onto a CFA raster, demosaic, or modify the source DNG.
+ * This performs bounded, read-only decoding of supported lossless-JPEG DNG strips,
+ * reconstructs supported CFA mosaics, and validates color-calibration tag payloads.
+ * It does not demosaic, apply a color transform, or modify the source DNG.
  */
 final class DngMetadataInspector {
     private static final int MAX_FILE_BYTES = 128 * 1024 * 1024;
