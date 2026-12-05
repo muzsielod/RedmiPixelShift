@@ -20,10 +20,11 @@ final class DngEdgeAwareDemosaicer {
         if (mosaic == null || consumer == null) throw new IOException("Mosaic and row consumer are required.");
         validateBayer(mosaic);
         int width = mosaic.activeRight - mosaic.activeLeft;
+        // Reuse row buffers; the consumer must finish with each row before returning.
+        double[] red = new double[width];
+        double[] green = new double[width];
+        double[] blue = new double[width];
         for (int y = mosaic.activeTop; y < mosaic.activeBottom; y++) {
-            double[] red = new double[width];
-            double[] green = new double[width];
-            double[] blue = new double[width];
             for (int x = mosaic.activeLeft; x < mosaic.activeRight; x++) {
                 int outputX = x - mosaic.activeLeft;
                 int color = mosaic.cfaColorAt(x, y);
