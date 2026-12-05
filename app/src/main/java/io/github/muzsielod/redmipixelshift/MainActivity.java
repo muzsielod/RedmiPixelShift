@@ -32,13 +32,20 @@ import java.util.Locale;
 public final class MainActivity extends Activity {
     private static final int CAMERA_PERMISSION_REQUEST = 41;
     private static final int SAVE_REPORT_REQUEST = 42;
+    private static final int SELECT_DNG_FOLDER_REQUEST = 43;
     private TextView reportView;
+    private TextView captureStatus;
     private String latestReport = "";
+    private Uri dngFolderUri;
+    private RawDngCapture rawCapture;
+    private int pendingFrameCount;
 
     @Override
     public void onCreate(Bundle state) {
         super.onCreate(state);
         buildUi();
+        String savedFolder = getPreferences(MODE_PRIVATE).getString("dng_folder_uri", null);
+        if (savedFolder != null) dngFolderUri = Uri.parse(savedFolder);
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             refreshReport();
         } else {
@@ -80,6 +87,28 @@ public final class MainActivity extends Activity {
         save.setOnClickListener(v -> saveReport());
         root.addView(save, new LinearLayout.LayoutParams(-1, dp(52)));
 
+        Button chooseFolder = new Button(this);
+        chooseFolder.setText("Choose DNG save folder");
+        chooseFolder.setOnClickListener(v -> chooseDngFolder());
+        root.addView(chooseFolder, new LinearLayout.LayoutParams(-1, dp(48)));
+
+        Button captureFour = new Button(this);
+        captureFour.setText("Capture 4 RAW / DNG frames");
+        captureFour.setOnClickListener(v -> startDngCapture(4));
+        root.addView(captureFour, new LinearLayout.LayoutParams(-1, dp(48)));
+
+        Button captureEight = new Button(this);
+        captureEight.setText("Capture 8 RAW / DNG frames");
+        captureEight.setOnClickListener(v -> startDngCapture(8));
+        root.addView(captureEight, new LinearLayout.LayoutParams(-1, dp(48)));
+
+        captureStatus = new TextView(this);
+        captureStatus.setTextColor(Color.rgb(155, 210, 170));
+        captureStatus.setTextSize(12);
+        captureStatus.setPadding(dp(4), dp(8), dp(4), dp(8));
+        captureStatus.setText(dngFolderUri == null ? "DNG folder: not selected" : "DNG folder: selected");
+        root.addView(captureStatus, new LinearLayout.LayoutParams(-1, -2));
+
         ScrollView scroll = new ScrollView(this);
         reportView = new TextView(this);
         reportView.setTextColor(Color.rgb(220, 225, 232));
@@ -97,6 +126,11 @@ public final class MainActivity extends Activity {
         super.onRequestPermissionsResult(requestCode, permissions, results);
         if (requestCode == CAMERA_PERMISSION_REQUEST && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
             refreshReport();
+            if (pendingFrameCount > 0) {
+                int count = pendingFrameCount;
+                pendingFrameCount = 0;
+                startDngCapture(count);
+            }
         } else if (requestCode == CAMERA_PERMISSION_REQUEST) {
             reportView.setText("Camera permission denied. Grant it in Android Settings to inspect camera capabilities.");
         }
@@ -128,9 +162,78 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void chooseDngFolder() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        startActivityForResult(intent, SELECT_DNG_FOLDER_REQUEST);
+    }
+
+    private void startDngCapture(int frameCount) {
+        if (rawCapture != null) {
+            Toast.makeText(this, "A RAW capture sequence is already running.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            pendingFrameCount = frameCount;
+            requestPermissions(new String[]{Manifest.permission.CAMERA}, CAMERA_PERMISSION_REQUEST);
+            return;
+        }
+        if (dngFolderUri == null) {
+            pendingFrameCount = frameCount;
+            chooseDngFolder();
+            return;
+        }
+        captureStatus.setText("Preparing " + frameCount + "-frame RAW capture…");
+        rawCapture = new RawDngCapture(this, dngFolderUri, new RawDngCapture.Listener() {
+            @Override public void onStatus(String message) {
+                captureStatus.setText(message);
+            }
+            @Override public void onProgress(int completed, int requested, String detail) {
+                captureStatus.setText("Saved " + completed + "/" + requested + " DNG files\\n" + detail);
+            }
+            @Override public void onComplete(List<String> diagnostics) {
+                StringBuilder summary = new StringBuilder("CAPTURE COMPLETE — ")
+                        .append(diagnostics.size()).append(" DNG files saved.");
+                for (String line : diagnostics) summary.append("\\n").append(line);
+                captureStatus.setText(summary.toString());
+                rawCapture = null;
+                Toast.makeText(MainActivity.this, diagnostics.size() + " DNG frames saved.", Toast.LENGTH_LONG).show();
+            }
+            @Override public void onError(String message) {
+                captureStatus.setText("CAPTURE FAILED\\n" + message);
+                rawCapture = null;
+                Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+            }
+        });
+        rawCapture.start(frameCount);
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == SELECT_DNG_FOLDER_REQUEST) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                dngFolderUri = data.getData();
+                int flags = data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                try {
+                    getContentResolver().takePersistableUriPermission(dngFolderUri, flags);
+                } catch (SecurityException ignored) {
+                    // The selected provider may grant only transient access; report it as selected for this run.
+                }
+                getPreferences(MODE_PRIVATE).edit().putString("dng_folder_uri", dngFolderUri.toString()).apply();
+                captureStatus.setText("DNG folder selected.");
+                if (pendingFrameCount > 0) {
+                    int count = pendingFrameCount;
+                    pendingFrameCount = 0;
+                    startDngCapture(count);
+                }
+            } else {
+                pendingFrameCount = 0;
+                captureStatus.setText("Folder selection cancelled. Choose a DNG folder before capturing.");
+            }
+            return;
+        }
         if (requestCode != SAVE_REPORT_REQUEST || resultCode != RESULT_OK || data == null) return;
         Uri uri = data.getData();
         if (uri == null) {
@@ -145,6 +248,15 @@ public final class MainActivity extends Activity {
         } catch (Exception e) {
             Toast.makeText(this, "Could not save report: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (rawCapture != null) {
+            rawCapture.close();
+            rawCapture = null;
+        }
+        super.onDestroy();
     }
 
     private String buildReport() throws Exception {
