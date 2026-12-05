@@ -53,7 +53,7 @@ public class DngColorTransformTest {
     @Test
     public void rejectsMissingCalibrationMatrices() throws Exception {
         DngMetadataInspector.Analysis a = new DngMetadataInspector.Analysis(
-                "", null, 64.0, 1023.0, new double[]{1,1,1},
+                "", testMosaic(), 64.0, 1023.0, new double[]{1,1,1},
                 new double[]{1,1,1}, null, null, identity(), identity(),
                 identity(), identity(), 21, 17, new double[]{0});
         try {
@@ -67,9 +67,16 @@ public class DngColorTransformTest {
     private static DngMetadataInspector.Analysis identityAnalysis() {
         double[] id = identity();
         return new DngMetadataInspector.Analysis(
-                "", null, 64.0, 1023.0, new double[]{1,1,1},
+                "", testMosaic(), 64.0, 1023.0, new double[]{1,1,1},
                 new double[]{1,1,1}, id, id, id, id, id, id,
                 21, 17, new double[]{0});
+    }
+
+    private static DngCfaReconstructor.Mosaic testMosaic() {
+        DngLosslessJpegDecoder.Decoded decoded = new DngLosslessJpegDecoder.Decoded(
+                1, 2, 2, 16, 0, new short[]{100,100,100,100});
+        return new DngCfaReconstructor.Mosaic(decoded, 2, 2, 2, 2,
+                new int[]{0,1,1,2}, new int[]{0,1,2}, 0, 0, 2, 2);
     }
 
     private static double[] identity() {
