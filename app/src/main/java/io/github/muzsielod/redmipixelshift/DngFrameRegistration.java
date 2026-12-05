@@ -37,14 +37,16 @@ final class DngFrameRegistration {
             if (ref.width != moving.width || ref.height != moving.height) {
                 throw new IOException("Frame " + (i + 1) + " has incompatible active-area sampling geometry.");
             }
-            Estimate estimate = correlate(ref, moving);
+            Estimate estimate = correlate(ref, moving, ref.width / 2, ref.height / 2, 128);
+            List<RegionResult> regions = analyzeRegions(ref, moving, estimate);
             boolean usable = estimate.withinSearchRange && estimate.confidence >= MIN_CONFIDENCE;
             String note = !estimate.withinSearchRange
                     ? "Best match reached the search boundary; increase search range or inspect manually."
-                    : usable ? "Translation candidate; verify visually before fusion."
+                    : usable ? "Translation candidate; spatial agreement is diagnostic-only."
                     : "Low correlation confidence; do not use for fusion.";
             results.add(new FrameResult(i, estimate.dx * SAMPLE_STEP,
-                    estimate.dy * SAMPLE_STEP, estimate.confidence, estimate.peakMargin, usable, note));
+                    estimate.dy * SAMPLE_STEP, estimate.confidence, estimate.peakMargin,
+                    usable, note, regions));
         }
         return new SequenceResult(ref.width, ref.height, results);
     }
@@ -102,7 +104,31 @@ final class DngFrameRegistration {
         return new Plane(width, height, values);
     }
 
-    private static Estimate correlate(Plane reference, Plane moving) throws IOException {
+    private static List<RegionResult> analyzeRegions(Plane reference, Plane moving,
+            Estimate global) {
+        List<RegionResult> regions = new ArrayList<>();
+        int[] centerXs = {reference.width / 4, reference.width / 2, reference.width * 3 / 4};
+        int[] centerYs = {reference.height / 4, reference.height / 2, reference.height * 3 / 4};
+        for (int row = 0; row < 3; row++) {
+            for (int col = 0; col < 3; col++) {
+                try {
+                    Estimate local = correlate(reference, moving, centerXs[col], centerYs[row], 64);
+                    double deviation = Math.hypot(local.dx - global.dx, local.dy - global.dy)
+                            * SAMPLE_STEP;
+                    regions.add(new RegionResult(row, col, local.dx * SAMPLE_STEP,
+                            local.dy * SAMPLE_STEP, local.confidence, local.peakMargin,
+                            local.withinSearchRange, deviation));
+                } catch (IOException e) {
+                    regions.add(new RegionResult(row, col, Double.NaN, Double.NaN,
+                            -1.0, 0.0, false, Double.NaN));
+                }
+            }
+        }
+        return regions;
+    }
+
+    private static Estimate correlate(Plane reference, Plane moving, int centerX,
+            int centerY, int halfPatch) throws IOException {
         int radius = Math.min(SEARCH_RADIUS_SAMPLES,
                 Math.min(reference.width, reference.height) / 4);
         double[][] scores = new double[radius * 2 + 1][radius * 2 + 1];
@@ -110,7 +136,8 @@ final class DngFrameRegistration {
         double best = -Double.MAX_VALUE;
         for (int dy = -radius; dy <= radius; dy++) {
             for (int dx = -radius; dx <= radius; dx++) {
-                double score = normalizedCorrelation(reference, moving, dx, dy, radius);
+                double score = normalizedCorrelation(reference, moving, dx, dy, radius,
+                        centerX, centerY, halfPatch);
                 scores[dy + radius][dx + radius] = score;
                 if (score > best) { best = score; bestX = dx; bestY = dy; }
             }
@@ -138,10 +165,8 @@ final class DngFrameRegistration {
         return new Estimate(bestX + subX, bestY + subY, best, peakMargin, withinSearchRange);
     }
 
-    private static double normalizedCorrelation(Plane a, Plane b, int dx, int dy, int margin) {
-        int halfPatch = 128;
-        int centerX = a.width / 2;
-        int centerY = a.height / 2;
+    private static double normalizedCorrelation(Plane a, Plane b, int dx, int dy,
+            int margin, int centerX, int centerY, int halfPatch) {
         int left = Math.max(Math.max(margin + 1, -dx + 1), centerX - halfPatch);
         int top = Math.max(Math.max(margin + 1, -dy + 1), centerY - halfPatch);
         int right = Math.min(Math.min(a.width - margin - 1, b.width - dx - margin - 1), centerX + halfPatch);
@@ -193,16 +218,36 @@ final class DngFrameRegistration {
         }
     }
 
+    static final class RegionResult {
+        final int row, col;
+        final double offsetX, offsetY, confidence, peakMargin, deviationFromGlobal;
+        final boolean withinSearchRange;
+        RegionResult(int row, int col, double offsetX, double offsetY,
+                double confidence, double peakMargin, boolean withinSearchRange,
+                double deviationFromGlobal) {
+            this.row = row; this.col = col; this.offsetX = offsetX; this.offsetY = offsetY;
+            this.confidence = confidence; this.peakMargin = peakMargin;
+            this.withinSearchRange = withinSearchRange;
+            this.deviationFromGlobal = deviationFromGlobal;
+        }
+    }
+
     static final class FrameResult {
         final int index;
         final double offsetX, offsetY, confidence, peakMargin;
         final boolean usable;
         final String note;
+        final List<RegionResult> regions;
         FrameResult(int index, double offsetX, double offsetY, double confidence,
                 double peakMargin, boolean usable, String note) {
+            this(index, offsetX, offsetY, confidence, peakMargin, usable, note,
+                    new ArrayList<RegionResult>());
+        }
+        FrameResult(int index, double offsetX, double offsetY, double confidence,
+                double peakMargin, boolean usable, String note, List<RegionResult> regions) {
             this.index = index; this.offsetX = offsetX; this.offsetY = offsetY;
             this.confidence = confidence; this.peakMargin = peakMargin;
-            this.usable = usable; this.note = note;
+            this.usable = usable; this.note = note; this.regions = regions;
         }
     }
 
@@ -231,6 +276,22 @@ final class DngFrameRegistration {
                         "Frame %02d: offsetX=%+.3f px, offsetY=%+.3f px, correlation=%.4f, peakMargin=%.4f, %s — %s\n",
                         frame.index + 1, frame.offsetX, frame.offsetY, frame.confidence, frame.peakMargin,
                         frame.usable ? "CANDIDATE" : "REJECT", frame.note));
+                if (!frame.regions.isEmpty()) {
+                    out.append("  Spatial consistency grid (3x3; coordinates are CFA sensor pixels):\n");
+                    for (RegionResult region : frame.regions) {
+                        if (Double.isFinite(region.offsetX) && Double.isFinite(region.offsetY)) {
+                            out.append(String.format(Locale.US,
+                                    "  Region [%d,%d]: offsetX=%+.3f px, offsetY=%+.3f px, correlation=%.4f, peakMargin=%.4f, deviationFromGlobal=%.3f px, %s\n",
+                                    region.row + 1, region.col + 1, region.offsetX, region.offsetY,
+                                    region.confidence, region.peakMargin, region.deviationFromGlobal,
+                                    region.withinSearchRange ? "IN RANGE" : "SEARCH BOUNDARY"));
+                        } else {
+                            out.append(String.format(Locale.US,
+                                    "  Region [%d,%d]: unavailable — local correlation could not be calculated\n",
+                                    region.row + 1, region.col + 1));
+                        }
+                    }
+                }
             }
             out.append("Frames accepted as translation candidates: ").append(usable)
                     .append("/").append(frames.size()).append("\n")
