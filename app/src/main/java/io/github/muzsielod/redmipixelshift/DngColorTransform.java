@@ -83,7 +83,19 @@ final class DngColorTransform {
     }
 
     double[] toLinearSrgb(double red, double green, double blue) {
-        return multiply(cameraToLinearSrgb, new double[]{red, green, blue});
+        double[] out = new double[3];
+        toLinearSrgb(red, green, blue, out);
+        return out;
+    }
+
+    void toLinearSrgb(double red, double green, double blue, double[] out) {
+        if (out == null || out.length < 3) throw new IllegalArgumentException("Three output values are required.");
+        double[] m0 = cameraToLinearSrgb[0];
+        double[] m1 = cameraToLinearSrgb[1];
+        double[] m2 = cameraToLinearSrgb[2];
+        out[0] = m0[0] * red + m0[1] * green + m0[2] * blue;
+        out[1] = m1[0] * red + m1[1] * green + m1[2] * blue;
+        out[2] = m2[0] * red + m2[1] * green + m2[2] * blue;
     }
 
     static double interpolationWeight(double targetKelvin, double firstKelvin, double secondKelvin) {
