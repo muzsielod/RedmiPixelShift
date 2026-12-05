@@ -43,6 +43,7 @@ public final class MainActivity extends Activity {
     private static final int SELECT_DNG_FILES_REQUEST = 44;
     private static final int SELECT_PREVIEW_DNG_REQUEST = 45;
     private static final int SAVE_PREVIEW_REQUEST = 46;
+    private static final int SELECT_JPEG_FILES_REQUEST = 47;
     private TextView reportView;
     private ImageView previewView;
     private Button savePreviewButton;
@@ -52,6 +53,9 @@ public final class MainActivity extends Activity {
     private String latestReport = "";
     private Uri dngFolderUri;
     private RawDngCapture rawCapture;
+    private JpegBurstCapture jpegCapture;
+    private int pendingJpegFrameCount;
+    private boolean jpegFusionSelection;
     private int pendingFrameCount;
     private boolean fusionSelection;
     private boolean latestPreviewIsFusion;
@@ -64,7 +68,7 @@ public final class MainActivity extends Activity {
         String savedFolder = getPreferences(MODE_PRIVATE).getString("dng_folder_uri", null);
         if (savedFolder != null) dngFolderUri = Uri.parse(savedFolder);
         captureStatus.setText(dngFolderUri == null ? "DNG folder: not selected" : "DNG folder: selected");
-        reportView.setText("Ready. Capture a RAW sequence, then fuse its DNG frames into one image.");
+        reportView.setText("Ready. Capture a JPEG burst for fast 2× reconstruction, or use the RAW/DNG path.");
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.CAMERA}, CAMERA_PERMISSION_REQUEST);
         }
@@ -91,7 +95,7 @@ public final class MainActivity extends Activity {
         root.addView(subtitle, new LinearLayout.LayoutParams(-1, dp(30)));
 
         Button chooseFolder = new Button(this);
-        chooseFolder.setText("Choose DNG save folder");
+        chooseFolder.setText("Choose capture save folder");
         chooseFolder.setOnClickListener(v -> chooseDngFolder());
         root.addView(chooseFolder, new LinearLayout.LayoutParams(-1, dp(48)));
 
@@ -105,6 +109,16 @@ public final class MainActivity extends Activity {
         captureEight.setOnClickListener(v -> startDngCapture(8));
         root.addView(captureEight, new LinearLayout.LayoutParams(-1, dp(48)));
 
+        Button captureJpegFour = new Button(this);
+        captureJpegFour.setText("Capture 4 JPEG frames (fast)");
+        captureJpegFour.setOnClickListener(v -> startJpegCapture(4));
+        root.addView(captureJpegFour, new LinearLayout.LayoutParams(-1, dp(48)));
+
+        Button captureJpegEight = new Button(this);
+        captureJpegEight.setText("Capture 8 JPEG frames (fast)");
+        captureJpegEight.setOnClickListener(v -> startJpegCapture(8));
+        root.addView(captureJpegEight, new LinearLayout.LayoutParams(-1, dp(48)));
+
         Button fuseFrames = new Button(this);
         fuseFrames.setText("Create fused image from selected DNGs");
         fuseFrames.setOnClickListener(v -> {
@@ -112,6 +126,11 @@ public final class MainActivity extends Activity {
             chooseDngFiles();
         });
         root.addView(fuseFrames, new LinearLayout.LayoutParams(-1, dp(48)));
+
+        Button superResolution = new Button(this);
+        superResolution.setText("Create 2× image from selected JPEGs");
+        superResolution.setOnClickListener(v -> chooseJpegFiles());
+        root.addView(superResolution, new LinearLayout.LayoutParams(-1, dp(48)));
 
         savePreviewButton = new Button(this);
         savePreviewButton.setText("Save fused JPEG");
@@ -151,10 +170,10 @@ public final class MainActivity extends Activity {
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
         if (requestCode == CAMERA_PERMISSION_REQUEST && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
-            if (pendingFrameCount > 0) {
-                int count = pendingFrameCount;
-                pendingFrameCount = 0;
-                startDngCapture(count);
+            if (pendingJpegFrameCount > 0) {
+                int count = pendingJpegFrameCount; pendingJpegFrameCount = 0; startJpegCapture(count);
+            } else if (pendingFrameCount > 0) {
+                int count = pendingFrameCount; pendingFrameCount = 0; startDngCapture(count);
             }
         } else if (requestCode == CAMERA_PERMISSION_REQUEST) {
             reportView.setText("Camera permission denied. Grant it in Android Settings to inspect camera capabilities.");
@@ -223,6 +242,16 @@ public final class MainActivity extends Activity {
         } catch (Exception e) {
             Toast.makeText(this, "Could not open the DNG picker: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
+    }
+
+    private void chooseJpegFiles() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("image/jpeg");
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try { startActivityForResult(intent, SELECT_JPEG_FILES_REQUEST); }
+        catch (Exception e) { Toast.makeText(this, "Could not open JPEG picker: " + e.getMessage(), Toast.LENGTH_LONG).show(); }
     }
 
     private void saveRgbPreview() {
@@ -438,6 +467,80 @@ public final class MainActivity extends Activity {
         return uri.getLastPathSegment() == null ? "selected.dng" : uri.getLastPathSegment();
     }
 
+    private void processJpegFiles(Intent data) {
+        List<Uri> files = new ArrayList<>();
+        if (data.getClipData() != null) {
+            ClipData clip = data.getClipData();
+            for (int i=0;i<clip.getItemCount();i++) {
+                Uri uri=clip.getItemAt(i).getUri(); if(uri!=null) files.add(uri);
+            }
+        } else if(data.getData()!=null) files.add(data.getData());
+        if(files.size()<2 || files.size()>8) {
+            captureStatus.setText("Select between 2 and 8 JPEG frames.");
+            Toast.makeText(this,"Select 2 to 8 JPEG frames.",Toast.LENGTH_LONG).show();
+            return;
+        }
+        final List<Uri> selected=new ArrayList<>(files);
+        if(previewInProgress) { Toast.makeText(this,"Image processing is already running.",Toast.LENGTH_SHORT).show(); return; }
+        previewInProgress=true;
+        captureStatus.setText("Registering JPEG frames and reconstructing 2× output…");
+        new Thread(() -> {
+            JpegSuperResolution.Result result=null;
+            try {
+                result=JpegSuperResolution.process(selected,getContentResolver());
+                Bitmap completed=result.bitmap;
+                String report=result.report;
+                JpegSuperResolution.Result finalResult=result;
+                runOnUiThread(() -> {
+                    Bitmap previous=latestPreview;
+                    latestPreview=completed; latestPreviewIsFusion=true;
+                    previewView.setImageBitmap(completed); previewView.setVisibility(View.VISIBLE);
+                    savePreviewButton.setEnabled(true); savePreviewButton.setText("Save 2× reconstructed JPEG");
+                    latestReport=report; reportView.setText(report); previewInProgress=false;
+                    captureStatus.setText("2× reconstruction complete — "+completed.getWidth()+"×"+completed.getHeight()+".");
+                    if(previous!=null && previous!=completed && !previous.isRecycled()) previous.recycle();
+                    Toast.makeText(MainActivity.this,"2× image reconstructed.",Toast.LENGTH_LONG).show();
+                });
+            } catch(Exception e) {
+                if(result!=null && result.bitmap!=null && !result.bitmap.isRecycled()) result.bitmap.recycle();
+                runOnUiThread(() -> {
+                    previewInProgress=false; captureStatus.setText("JPEG reconstruction failed: "+e.getMessage());
+                    reportView.setText("JPEG RECONSTRUCTION FAILED\n"+e.getClass().getSimpleName()+": "+e.getMessage());
+                    Toast.makeText(MainActivity.this,"Reconstruction failed: "+e.getMessage(),Toast.LENGTH_LONG).show();
+                });
+            }
+        },"JpegSuperResolution").start();
+    }
+
+    private void startJpegCapture(int frameCount) {
+        if(jpegCapture!=null) { Toast.makeText(this,"A JPEG capture sequence is already running.",Toast.LENGTH_SHORT).show(); return; }
+        if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED) {
+            pendingJpegFrameCount=frameCount;
+            requestPermissions(new String[]{Manifest.permission.CAMERA},CAMERA_PERMISSION_REQUEST); return;
+        }
+        if(dngFolderUri==null) { pendingJpegFrameCount=frameCount; chooseDngFolder(); return; }
+        captureStatus.setText("Preparing "+frameCount+" JPEG frames…");
+        jpegCapture=new JpegBurstCapture(this,dngFolderUri,new JpegBurstCapture.Listener() {
+            @Override public void onStatus(String message) { captureStatus.setText(message); }
+            @Override public void onProgress(int completed,int requested,String detail) {
+                captureStatus.setText("Saved "+completed+"/"+requested+" JPEG files\n"+detail);
+            }
+            @Override public void onComplete(List<String> files) {
+                StringBuilder summary=new StringBuilder("JPEG BURST COMPLETE — ").append(files.size()).append(" files saved.");
+                for(String file:files) summary.append("\n").append(file);
+                latestReport=latestReport+"\n\n"+summary; reportView.setText(latestReport);
+                captureStatus.setText("JPEG capture complete — "+files.size()+" files saved.");
+                jpegCapture=null;
+                Toast.makeText(MainActivity.this,files.size()+" JPEG frames saved.",Toast.LENGTH_LONG).show();
+            }
+            @Override public void onError(String message) {
+                captureStatus.setText("JPEG CAPTURE FAILED\n"+message); jpegCapture=null;
+                Toast.makeText(MainActivity.this,message,Toast.LENGTH_LONG).show();
+            }
+        });
+        jpegCapture.start(frameCount);
+    }
+
     private void startDngCapture(int frameCount) {
         if (rawCapture != null) {
             Toast.makeText(this, "A RAW capture sequence is already running.", Toast.LENGTH_SHORT).show();
@@ -483,6 +586,11 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == SELECT_JPEG_FILES_REQUEST) {
+            if (resultCode == RESULT_OK && data != null) processJpegFiles(data);
+            else captureStatus.setText("JPEG selection cancelled.");
+            return;
+        }
         if (requestCode == SELECT_DNG_FILES_REQUEST) {
             if (resultCode == RESULT_OK && data != null) analyzeDngFiles(data);
             else captureStatus.setText("DNG analysis selection cancelled.");
@@ -513,10 +621,10 @@ public final class MainActivity extends Activity {
                 }
                 getPreferences(MODE_PRIVATE).edit().putString("dng_folder_uri", dngFolderUri.toString()).apply();
                 captureStatus.setText("DNG folder selected.");
-                if (pendingFrameCount > 0) {
-                    int count = pendingFrameCount;
-                    pendingFrameCount = 0;
-                    startDngCapture(count);
+                if (pendingJpegFrameCount > 0) {
+                    int count = pendingJpegFrameCount; pendingJpegFrameCount = 0; startJpegCapture(count);
+                } else if (pendingFrameCount > 0) {
+                    int count = pendingFrameCount; pendingFrameCount = 0; startDngCapture(count);
                 }
             } else {
                 pendingFrameCount = 0;
@@ -559,10 +667,8 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (rawCapture != null) {
-            rawCapture.close();
-            rawCapture = null;
-        }
+        if (rawCapture != null) { rawCapture.close(); rawCapture = null; }
+        if (jpegCapture != null) { jpegCapture.close(); jpegCapture = null; }
         if (latestPreview != null && !latestPreview.isRecycled()) {
             latestPreview.recycle();
             latestPreview = null;
