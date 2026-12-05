@@ -7,8 +7,8 @@ import java.io.IOException;
  *
  * Supports equal 1x1 component sampling, Huffman DC difference tables,
  * predictor selections 1..7, point transforms, byte stuffing and restart
- * intervals. It deliberately returns component-interleaved samples and does
- * not guess how a DNG CFA layout maps those components onto its raster.
+ * intervals. It returns samples interleaved in SOS scan order. DNG CFA raster
+ * mapping is handled separately after TIFF geometry and CFA tags are validated.
  */
 final class DngLosslessJpegDecoder {
     private static final int MAX_PIXELS = 20_000_000;
@@ -143,7 +143,10 @@ final class DngLosslessJpegDecoder {
                 }
 
                 for (int s = 0; s < scan.components; s++) {
-                    int component = scan.frameIndex[s];
+                    // The decoded interleaved row is in SOS scan order. DNG readers
+                    // spool samples in this order; component IDs are used only to
+                    // resolve each scan component's frame metadata.
+                    int component = s;
                     int category = tables[scan.dc[s]].decode(bits);
                     if (category > effective) {
                         throw new IOException("Difference category exceeds sample precision.");

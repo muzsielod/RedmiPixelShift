@@ -58,3 +58,29 @@ It does **not** decode pixel samples, apply black-level subtraction, demosaic, e
 5. Save the report and share it. No new camera capture is required.
 
 The key acceptance checks are that all files parse without an out-of-bounds error, dimensions and CFA metadata agree across a sequence, and the reported storage/compression layout is consistent. A successful metadata report is not yet proof that RAW sample decoding or super-resolution works.
+
+
+## CFA raster reconstruction milestone
+
+The inspector now attempts a conservative CFA raster reconstruction after SOF3 decoding. It accepts only the verified row-interleaved layout where:
+
+- TIFF PhotometricInterpretation is CFA (32803) and SamplesPerPixel is 1.
+- TIFF BitsPerSample equals SOF3 precision, and CFALayout is rectangular (1).
+- SOF3 decoded height equals TIFF ImageLength.
+- SOF3 width multiplied by the number of interleaved scan components equals TIFF ImageWidth.
+- CFARepeatPatternDim, CFAPattern and CFAPlaneColor are present and internally consistent.
+- ActiveArea is valid (or defaults to the full raster when absent).
+
+For the Redmi Note 14 Pro+ DNG structure observed so far, the mapping is 2040 × 3060 × 2 SOF3 samples per row -> 4080 × 3060 single-sample CFA raster. The components are interleaved in JPEG SOS scan order; they are not assumed to be RGB channels. The CFA pattern is then applied in stored raster coordinates, anchored at the ActiveArea top-left.
+
+The inspector reports per-CFA-plane statistics over ActiveArea and retains the original sample values. It does not subtract black level, clamp values, apply orientation, demosaic, align frames or fuse them. An Orientation value outside the standard 1..8 range is reported and left untouched.
+
+### On-device acceptance
+
+1. Install the debug APK from the CFA reconstruction PR's successful GitHub Actions run.
+2. Select the same four DNG files from the 2026-12-05 capture sequence.
+3. Run **Analyze selected DNG frames** and save the report.
+4. Confirm each file reports CFA raster reconstruction as SUCCESS with a 4080 × 3060 mosaic and the expected 2 × 2 pattern.
+5. Confirm the CFA-plane counts are consistent across all four frames. For the full 4080 × 3060 active area and pattern [1, 0, 2, 1], the expected counts are 3,121,200 for plane 0, 6,242,400 for plane 1, and 3,121,200 for plane 2.
+
+This validates raster placement, not demosaicing or multi-frame registration. A successful report must not be interpreted as proof that the camera physically shifts its sensor.

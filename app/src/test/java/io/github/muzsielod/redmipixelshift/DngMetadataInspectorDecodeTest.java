@@ -17,7 +17,7 @@ public class DngMetadataInspectorDecodeTest {
         assertTrue(report, report.contains("Decoded samples: 4"));
         assertTrue(report, report.contains("Component 0 statistics: min=128, max=128"));
         assertTrue(report, report.contains("Component 1 statistics: min=128, max=128"));
-        assertTrue(report, report.contains("CFA reconstruction/demosaicing: NOT performed."));
+        assertTrue(report, report.contains("CFA raster reconstruction: NOT SUPPORTED"));
     }
 
     @Test

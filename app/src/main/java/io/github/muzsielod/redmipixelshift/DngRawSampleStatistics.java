@@ -56,7 +56,7 @@ final class DngRawSampleStatistics {
                     .append(String.format(Locale.US, "%.3f", whiteLevel)).append("]: below=")
                     .append(belowBlack).append(", within=").append(withinRange)
                     .append(", above=").append(aboveWhite)
-                    .append(" (aggregate comparison; samples are not CFA-mapped)\n");
+                    .append(" (component aggregate; CFA-plane statistics follow)\n");
         } else {
             out.append("  Black/white distribution: NOT EVALUATED — black-level/CFA mapping is not uniform or requires linearization.\n");
         }
