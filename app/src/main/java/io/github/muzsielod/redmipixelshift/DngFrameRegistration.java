@@ -13,8 +13,8 @@ import java.util.Locale;
  * Estimates are deliberately conservative and are not yet suitable for fusion.
  */
 final class DngFrameRegistration {
-    private static final int SAMPLE_STEP = 4;
-    private static final int SEARCH_RADIUS_SAMPLES = 8; // 32 sensor pixels
+    private static final int SAMPLE_STEP = 2;
+    private static final int SEARCH_RADIUS_SAMPLES = 16; // 32 sensor pixels
     private static final int MIN_GRID_WIDTH = 32;
     private static final int MIN_GRID_HEIGHT = 32;
     private static final double MIN_CONFIDENCE = 0.20;
@@ -122,10 +122,13 @@ final class DngFrameRegistration {
     }
 
     private static double normalizedCorrelation(Plane a, Plane b, int dx, int dy, int margin) {
-        int left = Math.max(margin + 1, -dx + 1);
-        int top = Math.max(margin + 1, -dy + 1);
-        int right = Math.min(a.width - margin - 1, b.width - dx - margin - 1);
-        int bottom = Math.min(a.height - margin - 1, b.height - dy - margin - 1);
+        int halfPatch = 128;
+        int centerX = a.width / 2;
+        int centerY = a.height / 2;
+        int left = Math.max(Math.max(margin + 1, -dx + 1), centerX - halfPatch);
+        int top = Math.max(Math.max(margin + 1, -dy + 1), centerY - halfPatch);
+        int right = Math.min(Math.min(a.width - margin - 1, b.width - dx - margin - 1), centerX + halfPatch);
+        int bottom = Math.min(Math.min(a.height - margin - 1, b.height - dy - margin - 1), centerY + halfPatch);
         long count = 0;
         double sumA = 0, sumB = 0, sumAA = 0, sumBB = 0, sumAB = 0;
         int stride = 2;
