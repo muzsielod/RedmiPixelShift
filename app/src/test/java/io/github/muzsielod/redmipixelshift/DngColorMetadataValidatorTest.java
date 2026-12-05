@@ -42,6 +42,8 @@ public class DngColorMetadataValidatorTest {
     @Test
     public void validatesIlluminantAndNoiseProfilePayloads() {
         assertTrue(DngColorMetadataValidator.validateIlluminant(3, 1, 21).startsWith("VALID"));
+        assertTrue(DngColorMetadataValidator.validateIlluminant(3, 1, 5).startsWith("UNRECOGNIZED"));
+        assertTrue(DngColorMetadataValidator.validateIlluminant(3, 1, 16).startsWith("UNRECOGNIZED"));
         assertTrue(DngColorMetadataValidator.validateIlluminant(3, 1, 99).startsWith("UNRECOGNIZED"));
         assertTrue(DngColorMetadataValidator.validateNoiseProfile(
                 12, 4, new double[]{0.001, 0.02, 0.002, 0.03}).startsWith("VALID"));
