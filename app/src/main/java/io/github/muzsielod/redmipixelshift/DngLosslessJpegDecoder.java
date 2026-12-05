@@ -13,6 +13,8 @@ import java.util.Arrays;
  */
 final class DngLosslessJpegDecoder {
     private static final int MAX_PIXELS = 20_000_000;
+    // Bound the short[] output to 32 MiB, keeping full-resolution mobile DNG analysis predictable.
+    private static final int MAX_DECODED_SAMPLES = 16_000_000;
     private DngLosslessJpegDecoder() {}
 
     static Decoded decode(byte[] data, long offset, long byteCount) throws IOException {
@@ -60,7 +62,7 @@ final class DngLosslessJpegDecoder {
                 throw new IOException("Missing DC Huffman table " + table + ".");
         }
         long sampleCount=(long)frame.width*frame.height*frame.components;
-        if(sampleCount>Integer.MAX_VALUE) throw new IOException("Decoded sample buffer is too large.");
+        if(sampleCount>MAX_DECODED_SAMPLES) throw new IOException("Decoded sample buffer exceeds the 32 MiB safety limit.");
         short[] output=new short[(int)sampleCount];
         int precision=frame.precision, effective=precision-scan.pointTransform;
         if(effective<2 || effective>16) throw new IOException("Invalid point transform.");
