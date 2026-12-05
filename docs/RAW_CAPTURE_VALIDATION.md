@@ -20,7 +20,9 @@ This milestone adds a device-side validation path. It is not the super-resolutio
 - Creates a session with one RAW output stream, consistent with the reported RAW=1 simultaneous-stream limit.
 - Takes one metering/focus-baseline frame, then sequentially captures the requested number of DNG frames.
 - Where the request keys and device characteristics permit, it fixes exposure time and ISO from the baseline result, locks focus at the reported lens focus distance, locks auto white balance, and requests OIS off when the camera exposes that mode.
+- Enables the lens-shading map result when the camera exposes that request key, as recommended for higher-quality DNG metadata.
 - Pairs each RAW Image with its TotalCaptureResult using the sensor timestamp before writing through Android DngCreator.
+- Deletes a partially created document if DNG writing fails.
 - Saves each frame separately using the Storage Access Framework. The selected folder permission is persisted when the document provider supports it.
 - Adds exposure, ISO, focus distance, frame duration, AE/AWB state, OIS mode and sensor timestamp to the on-screen/savable report.
 
