@@ -523,7 +523,7 @@ final class DngMetadataInspector {
             if (hasMatrix2 != hasIlluminant2) {
                 out.append("Calibration pair 2: INCOMPLETE — ColorMatrix2 and CalibrationIlluminant2 must be interpreted together.\n");
             }
-            out.append("Color rendering: AsShotNeutral white balance is applied by the RGB preview when valid; camera-to-XYZ/sRGB color matrices are NOT applied yet.\n");
+            out.append("Color rendering: the RGB preview uses the DNG dual-illuminant ForwardMatrix path to XYZ D50 and converts to linear sRGB when all required calibration tags are valid; unsupported or incomplete calibration is rejected.\n");
         }
 
         private void validateRationalTag(StringBuilder out, Map<Integer, Entry> ifd,
