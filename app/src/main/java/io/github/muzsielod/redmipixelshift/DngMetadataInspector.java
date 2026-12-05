@@ -140,8 +140,11 @@ final class DngMetadataInspector {
             append(out, "UniqueCameraModel", 50708, ifd);
             append(out, "CFAPlaneColor", 50710, ifd);
             append(out, "CFALayout", 50711, ifd);
+            append(out, "LinearizationTable", 50712, ifd);
             append(out, "BlackLevelRepeatDim", 50713, ifd);
             append(out, "BlackLevel", 50714, ifd);
+            append(out, "BlackLevelDeltaH", 50715, ifd);
+            append(out, "BlackLevelDeltaV", 50716, ifd);
             append(out, "WhiteLevel", 50717, ifd);
             append(out, "DefaultCropOrigin", 50719, ifd);
             append(out, "DefaultCropSize", 50720, ifd);
@@ -185,18 +188,26 @@ final class DngMetadataInspector {
                         .append(", pointTransform=").append(decoded.pointTransform).append('\n');
                 out.append("Decoded samples: ").append(sampleCount)
                         .append(" (component-interleaved; not yet mapped to the DNG CFA raster).\n");
+                Double blackLevel = uniformBlackLevel(ifd);
+                Entry whiteLevelEntry = ifd.get(50717);
+                long whiteValue = first(ifd, 50717, -1);
+                boolean thresholdsComparable = blackLevel != null
+                        && whiteLevelEntry != null && whiteLevelEntry.count == 1
+                        && first(ifd, 277, 1) == 1 && whiteValue >= 0
+                        && !ifd.containsKey(50712)
+                        && !ifd.containsKey(50715)
+                        && !ifd.containsKey(50716);
+                Double whiteLevel = thresholdsComparable ? (double) whiteValue : null;
+                if (thresholdsComparable) {
+                    out.append("RAW level reference: uniform BlackLevel=")
+                            .append(String.format(java.util.Locale.US, "%.3f", blackLevel))
+                            .append(", WhiteLevel=")
+                            .append(String.format(java.util.Locale.US, "%.3f", whiteLevel))
+                            .append("; component samples remain unmapped to CFA sites.\n");
+                }
                 for (int component = 0; component < decoded.components; component++) {
-                    int min = Integer.MAX_VALUE;
-                    int max = Integer.MIN_VALUE;
-                    for (int y = 0; y < decoded.height; y++) {
-                        for (int x = 0; x < decoded.width; x++) {
-                            int value = decoded.unsignedSample(x, y, component);
-                            if (value < min) min = value;
-                            if (value > max) max = value;
-                        }
-                    }
-                    out.append("Component ").append(component)
-                            .append(" sample range: ").append(min).append("..").append(max).append('\n');
+                    DngRawSampleStatistics.appendComponent(out, decoded, component,
+                            blackLevel, whiteLevel, thresholdsComparable);
                 }
                 long ifdWidth = first(ifd, 256, -1);
                 long ifdHeight = first(ifd, 257, -1);
@@ -211,6 +222,23 @@ final class DngMetadataInspector {
                         .append(e.getClass().getSimpleName()).append(": ")
                         .append(e.getMessage() == null ? "unknown decoder error" : e.getMessage()).append('\n');
             }
+        }
+
+        /**
+         * Returns a single BlackLevel only when every stored CFA repeat value
+         * is equal. Component-to-CFA placement is not known at this stage.
+         */
+        private Double uniformBlackLevel(Map<Integer, Entry> ifd) {
+            Entry entry = ifd.get(50714);
+            if (entry == null) return null;
+            double[] values = entry.rationalValues();
+            if (values.length == 0) return null;
+            double first = values[0];
+            if (!Double.isFinite(first)) return null;
+            for (double value : values) {
+                if (!Double.isFinite(value) || Math.abs(value - first) > 0.000001) return null;
+            }
+            return first;
         }
 
         private String layoutDescription(Map<Integer, Entry> ifd) {
@@ -307,6 +335,27 @@ final class DngMetadataInspector {
                         else if (unit == 4) values[i] = u32(p);
                         else values[i] = -1; // Rational/64-bit values are retained as present, not misinterpreted.
                     } catch (IOException ignored) { values[i] = -1; }
+                }
+                return values;
+            }
+            double[] rationalValues() {
+                if (type != 5 && type != 10) return new double[0];
+                int n = (int) Math.min(count, MAX_VALUES_TO_PRINT + 1);
+                double[] values = new double[n];
+                for (int i = 0; i < n; i++) {
+                    int p = (int) offset + i * 8;
+                    try {
+                        long numerator = u32(p);
+                        long denominator = u32(p + 4);
+                        if (type == 10) {
+                            numerator = (int) numerator;
+                            denominator = (int) denominator;
+                        }
+                        values[i] = denominator == 0 ? Double.NaN
+                                : numerator / (double) denominator;
+                    } catch (IOException e) {
+                        values[i] = Double.NaN;
+                    }
                 }
                 return values;
             }
