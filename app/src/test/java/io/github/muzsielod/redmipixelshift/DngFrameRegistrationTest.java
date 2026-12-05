@@ -19,6 +19,13 @@ public class DngFrameRegistrationTest {
         assertEquals(0.0, frame.offsetY, 0.35);
         assertTrue(frame.usable);
         assertEquals("3x3 spatial diagnostic grid", 9, frame.regions.size());
+        String report = result.report();
+        assertTrue("report must include spatial grid heading",
+                report.contains("Spatial consistency grid (3x3"));
+        assertTrue("report must include region coordinates",
+                report.contains("Region [1,1]:"));
+        assertTrue("report must include local/global deviation",
+                report.contains("deviationFromGlobal="));
         for (DngFrameRegistration.RegionResult region : frame.regions) {
             assertTrue("region offset should be finite",
                     Double.isFinite(region.offsetX) && Double.isFinite(region.offsetY));
