@@ -1,0 +1,286 @@
+package io.github.muzsielod.redmipixelshift;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.pm.PackageManager;
+import android.content.Intent;
+import android.net.Uri;
+import android.graphics.Color;
+import android.graphics.ImageFormat;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.params.StreamConfigurationMap;
+import android.os.Build;
+import android.os.Bundle;
+import android.util.Range;
+import android.util.Size;
+import android.view.Gravity;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.OutputStream;
+import java.io.IOException;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+
+public final class MainActivity extends Activity {
+    private static final int CAMERA_PERMISSION_REQUEST = 41;
+    private static final int SAVE_REPORT_REQUEST = 42;
+    private TextView reportView;
+    private String latestReport = "";
+
+    @Override
+    public void onCreate(Bundle state) {
+        super.onCreate(state);
+        buildUi();
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            refreshReport();
+        } else {
+            requestPermissions(new String[]{Manifest.permission.CAMERA}, CAMERA_PERMISSION_REQUEST);
+            reportView.setText("Camera permission is required to inspect the device's Camera2 capabilities.");
+        }
+    }
+
+    private void buildUi() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(18), dp(20), dp(18), dp(16));
+        root.setBackgroundColor(Color.rgb(17, 19, 23));
+
+        TextView title = new TextView(this);
+        title.setText("REDMI PIXEL SHIFT");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(21);
+        title.setLetterSpacing(0.08f);
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        root.addView(title, new LinearLayout.LayoutParams(-1, dp(44)));
+
+        TextView subtitle = new TextView(this);
+        subtitle.setText("Stage 1  /  Camera hardware investigation");
+        subtitle.setTextColor(Color.rgb(155, 165, 180));
+        subtitle.setTextSize(13);
+        root.addView(subtitle, new LinearLayout.LayoutParams(-1, dp(30)));
+
+        Button refresh = new Button(this);
+        refresh.setText("Refresh camera report");
+        refresh.setOnClickListener(v -> {
+            if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) refreshReport();
+            else requestPermissions(new String[]{Manifest.permission.CAMERA}, CAMERA_PERMISSION_REQUEST);
+        });
+        root.addView(refresh, new LinearLayout.LayoutParams(-1, dp(52)));
+
+        Button save = new Button(this);
+        save.setText("Save report (.txt)");
+        save.setOnClickListener(v -> saveReport());
+        root.addView(save, new LinearLayout.LayoutParams(-1, dp(52)));
+
+        ScrollView scroll = new ScrollView(this);
+        reportView = new TextView(this);
+        reportView.setTextColor(Color.rgb(220, 225, 232));
+        reportView.setTextSize(12.5f);
+        reportView.setTypeface(android.graphics.Typeface.MONOSPACE);
+        reportView.setPadding(dp(4), dp(14), dp(4), dp(24));
+        reportView.setText("Waiting for camera permission…");
+        scroll.addView(reportView, new ScrollView.LayoutParams(-1, -2));
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        setContentView(root);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == CAMERA_PERMISSION_REQUEST && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+            refreshReport();
+        } else if (requestCode == CAMERA_PERMISSION_REQUEST) {
+            reportView.setText("Camera permission denied. Grant it in Android Settings to inspect camera capabilities.");
+        }
+    }
+
+    private void refreshReport() {
+        try {
+            latestReport = buildReport();
+            reportView.setText(latestReport);
+        } catch (Exception e) {
+            latestReport = "Camera inspection failed\n\n" + e.getClass().getSimpleName() + ": " + e.getMessage();
+            reportView.setText(latestReport);
+        }
+    }
+
+    private void saveReport() {
+        if (latestReport == null || latestReport.isEmpty()) {
+            Toast.makeText(this, "No report is available yet. Refresh the report first.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("text/plain");
+        intent.putExtra(Intent.EXTRA_TITLE, "RedmiPixelShift-camera-report.txt");
+        try {
+            startActivityForResult(intent, SAVE_REPORT_REQUEST);
+        } catch (Exception e) {
+            Toast.makeText(this, "Could not open the save dialog: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != SAVE_REPORT_REQUEST || resultCode != RESULT_OK || data == null) return;
+        Uri uri = data.getData();
+        if (uri == null) {
+            Toast.makeText(this, "No save location was selected.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try (OutputStream stream = getContentResolver().openOutputStream(uri, "w")) {
+            if (stream == null) throw new IOException("Unable to open the selected destination.");
+            stream.write(latestReport.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            stream.flush();
+            Toast.makeText(this, "Report saved successfully.", Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "Could not save report: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private String buildReport() throws Exception {
+        StringBuilder out = new StringBuilder();
+        out.append("DEVICE\n");
+        out.append("Model: ").append(Build.MODEL).append('\n');
+        out.append("Manufacturer: ").append(Build.MANUFACTURER).append('\n');
+        out.append("Android: ").append(Build.VERSION.RELEASE).append(" (SDK ").append(Build.VERSION.SDK_INT).append(")\n");
+        out.append("App: 0.1.0  |  Camera2 capability probe\n");
+        out.append("\nIMPORTANT\n");
+        out.append("OIS is a stabilizer, not a user-commandable pixel-shift actuator. This report checks what Android actually exposes.\n");
+
+        CameraManager manager = (CameraManager) getSystemService(CAMERA_SERVICE);
+        String[] ids = manager.getCameraIdList();
+        out.append("\nCAMERA IDS: ").append(Arrays.toString(ids)).append("\n");
+
+        for (String id : ids) {
+            CameraCharacteristics c = manager.getCameraCharacteristics(id);
+            out.append("\n================================================\n");
+            out.append("CAMERA ").append(id).append("  (").append(lensFacing(c.get(CameraCharacteristics.LENS_FACING))).append(")\n");
+            Integer level = c.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
+            out.append("Hardware level: ").append(hardwareLevel(level)).append('\n');
+            out.append("Capabilities: ").append(capabilities(c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES))).append('\n');
+            appendSize(out, "Pixel array", c.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE));
+            appendRect(out, "Pre-correction active array", c.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE));
+            appendRect(out, "Active array", c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE));
+
+            float[] focal = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+            out.append("Focal lengths: ").append(focal == null ? "not reported" : Arrays.toString(focal)).append('\n');
+            float[] apertures = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES);
+            out.append("Apertures: ").append(apertures == null ? "not reported" : Arrays.toString(apertures)).append('\n');
+            int[] ois = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION);
+            out.append("OIS modes: ").append(ois == null ? "not reported" : Arrays.toString(ois)).append('\n');
+
+            Range<Integer> iso = c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
+            out.append("ISO range: ").append(iso == null ? "not reported" : iso.toString()).append('\n');
+            Range<Long> exposure = c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
+            out.append("Exposure range (ns): ").append(exposure == null ? "not reported" : exposure.toString()).append('\n');
+
+            StreamConfigurationMap normal = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            if (normal != null) {
+                out.append("\nSTANDARD OUTPUT SIZES\n");
+                appendSizes(out, "RAW_SENSOR", normal.getOutputSizes(ImageFormat.RAW_SENSOR));
+                appendSizes(out, "JPEG", normal.getOutputSizes(ImageFormat.JPEG));
+                appendSizes(out, "YUV_420_888", normal.getOutputSizes(ImageFormat.YUV_420_888));
+                appendSizes(out, "RAW high-resolution", normal.getHighResolutionOutputSizes(ImageFormat.RAW_SENSOR));
+            } else {
+                out.append("Standard stream configuration map: unavailable\n");
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                StreamConfigurationMap maximum = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION);
+                if (maximum != null) {
+                    out.append("\nMAXIMUM-RESOLUTION STREAM MAP\n");
+                    appendSizes(out, "RAW_SENSOR", maximum.getOutputSizes(ImageFormat.RAW_SENSOR));
+                    appendSizes(out, "JPEG", maximum.getOutputSizes(ImageFormat.JPEG));
+                    appendSizes(out, "YUV_420_888", maximum.getOutputSizes(ImageFormat.YUV_420_888));
+                } else {
+                    out.append("\nMaximum-resolution stream map: not exposed\n");
+                }
+            }
+
+            Integer maxRaw = c.get(CameraCharacteristics.REQUEST_MAX_NUM_OUTPUT_RAW);
+            Integer maxProc = c.get(CameraCharacteristics.REQUEST_MAX_NUM_OUTPUT_PROC);
+            Integer maxStalling = c.get(CameraCharacteristics.REQUEST_MAX_NUM_OUTPUT_PROC_STALLING);
+            out.append("\nSimultaneous output limits: RAW=").append(maxRaw)
+                    .append(", processed=").append(maxProc)
+                    .append(", processed-stalling=").append(maxStalling).append('\n');
+        }
+        out.append("\nNEXT STEP\n");
+        out.append("Share this complete report. We will use the actual RAW dimensions and stream modes to choose the capture pipeline.\n");
+        return out.toString();
+    }
+
+    private static void appendSizes(StringBuilder out, String label, Size[] sizes) {
+        out.append(label).append(": ");
+        if (sizes == null || sizes.length == 0) {
+            out.append("not exposed\n");
+            return;
+        }
+        List<String> values = new ArrayList<>();
+        for (Size s : sizes) values.add(s.getWidth() + "x" + s.getHeight() + " (" + String.format(Locale.US, "%.2f", (s.getWidth() * (double) s.getHeight()) / 1_000_000.0) + " MP)");
+        out.append(String.join(", ", values)).append('\n');
+    }
+
+    private static void appendSize(StringBuilder out, String label, Size size) {
+        out.append(label).append(": ").append(size == null ? "not reported" : size.getWidth() + "x" + size.getHeight()).append('\n');
+    }
+
+    private static void appendRect(StringBuilder out, String label, android.graphics.Rect rect) {
+        out.append(label).append(": ").append(rect == null ? "not reported" : rect.flattenToString()).append('\n');
+    }
+
+    private static String capabilities(int[] values) {
+        if (values == null) return "not reported";
+        StringBuilder s = new StringBuilder(Arrays.toString(values)).append(" [");
+        List<String> labels = new ArrayList<>();
+        for (int value : values) labels.add(capabilityName(value));
+        s.append(String.join(", ", labels)).append(']');
+        return s.toString();
+    }
+
+    private static String capabilityName(int value) {
+        switch (value) {
+            case CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE: return "BACKWARD_COMPATIBLE";
+            case CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR: return "MANUAL_SENSOR";
+            case CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING: return "MANUAL_POST_PROCESSING";
+            case CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW: return "RAW";
+            case CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_BURST_CAPTURE: return "BURST_CAPTURE";
+            case CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA: return "LOGICAL_MULTI_CAMERA";
+            case CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_ULTRA_HIGH_RESOLUTION_SENSOR: return "ULTRA_HIGH_RESOLUTION_SENSOR";
+            default: return "CAP_" + value;
+        }
+    }
+
+    private static String hardwareLevel(Integer value) {
+        if (value == null) return "unknown";
+        switch (value) {
+            case CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY: return "LEGACY";
+            case CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED: return "LIMITED";
+            case CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_FULL: return "FULL";
+            case CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_3: return "LEVEL_3";
+            case CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_EXTERNAL: return "EXTERNAL";
+            default: return "unknown (" + value + ")";
+        }
+    }
+
+    private static String lensFacing(Integer value) {
+        if (value == null) return "unknown";
+        if (value == CameraCharacteristics.LENS_FACING_BACK) return "back";
+        if (value == CameraCharacteristics.LENS_FACING_FRONT) return "front";
+        if (value == CameraCharacteristics.LENS_FACING_EXTERNAL) return "external";
+        return "unknown";
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+}
