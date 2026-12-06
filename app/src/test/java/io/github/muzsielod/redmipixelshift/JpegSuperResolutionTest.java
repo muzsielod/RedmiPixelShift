@@ -107,6 +107,36 @@ public class JpegSuperResolutionTest {
         assertEquals(56,JpegSuperResolution.adaptiveMotionThreshold(edge,width,height,8,8));
     }
 
+    @Test public void robustAffineFitRecoversRotationScaleAndShearDespiteOneBadPatch() {
+        double[] x={-1,0,1,-1,0,1,-1,0,1};
+        double[] y={-1,-1,-1,0,0,0,1,1,1};
+        double[] dx=new double[9],dy=new double[9];
+        boolean[] valid=new boolean[9];
+        for(int i=0;i<9;i++) {
+            dx[i]=2.0+1.5*x[i]-0.75*y[i];
+            dy[i]=-1.0+0.4*x[i]+1.2*y[i];
+            valid[i]=true;
+        }
+        // Simulate one local patch tracking a moving object instead of the scene.
+        dx[8]+=24.0;
+        dy[8]-=18.0;
+        double[][] model=JpegSuperResolution.fitRobustAffine(x,y,dx,dy,valid);
+        assertTrue("A consensus affine model should survive one outlier",model!=null);
+        assertEquals(2.0,model[0][0],1e-6);
+        assertEquals(1.5,model[0][1],1e-6);
+        assertEquals(-0.75,model[0][2],1e-6);
+        assertEquals(-1.0,model[1][0],1e-6);
+        assertEquals(0.4,model[1][1],1e-6);
+        assertEquals(1.2,model[1][2],1e-6);
+    }
+
+    @Test public void robustAffineFitRequiresAtLeastFourValidPatches() {
+        double[] x={-1,0,1,0},y={0,-1,0,1};
+        double[] dx={1,1,1,1},dy={2,2,2,2};
+        boolean[] valid={true,true,true,false};
+        assertTrue(JpegSuperResolution.fitRobustAffine(x,y,dx,dy,valid)==null);
+    }
+
     @Test public void registrationRejectsFlatImagesWithNoVariance() {
         int width=512,height=512;
         byte[] flat=new byte[width*height];
