@@ -22,6 +22,7 @@ final class JpegSuperResolution {
     private static final int SEARCH_RADIUS = 16;
     private static final int PATCH_HALF = 128;
     private static final double MIN_CORRELATION = 0.25;
+    private static final int MOTION_REJECTION_THRESHOLD = 56;
     private static final float[] SRGB_TO_LINEAR = new float[256];
     private static final int[] LINEAR_TO_SRGB = new int[65536];
     static {
@@ -94,6 +95,7 @@ final class JpegSuperResolution {
             lines.add("Method: confidence-checked 3×3 local displacement grid; sub-pixel bilinear splatting into a 2× grid with linear-light weighted fusion; unsampled locations use filtered reference enlargement.");
             lines.add("Reference sharpness (Laplacian variance): "+String.format(java.util.Locale.US,"%.2f",referenceSharpness));
             int fused=1;
+            int[] rejectedSamples={0};
             double minX=Double.POSITIVE_INFINITY,maxX=Double.NEGATIVE_INFINITY;
             double minY=Double.POSITIVE_INFINITY,maxY=Double.NEGATIVE_INFINITY;
             for(int frame=1;frame<uris.size();frame++) {
@@ -117,7 +119,7 @@ final class JpegSuperResolution {
                         minX=Math.min(minX,warp.dx[gy][gx]); maxX=Math.max(maxX,warp.dx[gy][gx]);
                         minY=Math.min(minY,warp.dy[gy][gx]); maxY=Math.max(maxY,warp.dy[gy][gx]);
                     }
-                    addSamples(output,counts,moving,warp,sourceRow,outputRow);
+                    addSamples(output,counts,moving,referenceGray,warp,sourceRow,rejectedSamples);
                     fused++;
                     lines.add("Frame "+(frame+1)+": global "+String.format(java.util.Locale.US,"%+.2f, %+.2f",estimate.dx,estimate.dy)+
                             " px; local 3×3 warp; correlation="+String.format(java.util.Locale.US,"%.3f",estimate.score)+
@@ -131,6 +133,7 @@ final class JpegSuperResolution {
             long sampled=0,multiple=0;
             for(byte count:counts) { int n=count&255; if(n>2)sampled++; if(n>17)multiple++; }
             lines.add("Frames combined: "+fused+"/"+uris.size()+".");
+            lines.add("Motion/inconsistency rejection: "+rejectedSamples[0]+" source samples skipped against the reference frame.");
             lines.add("Reconstruction coverage: "+String.format(java.util.Locale.US,"%.1f",100.0*sampled/outputPixels)+
                     "% of output pixels received weighted source samples; "+String.format(java.util.Locale.US,"%.1f",100.0*multiple/outputPixels)+
                     "% received contributions from more than one frame. Remaining pixels rely on the reference enlargement.");
@@ -215,7 +218,7 @@ final class JpegSuperResolution {
         for(int gy=0;gy<3;gy++) for(int gx=0;gx<3;gx++) {
             Estimate local=estimateRegion(reference,moving,width,height,centersX[gx],centersY[gy],
                     8,baseX,baseY,96);
-            if(local.score>=0.25 && local.peakMargin>=0.0008) {
+            if(local.score>=0.30 && local.peakMargin>=0.0010) {
                 dx[gy][gx]=local.dx; dy[gy][gx]=local.dy;
             } else {
                 dx[gy][gx]=global.dx; dy[gy][gx]=global.dy;
@@ -276,7 +279,7 @@ final class JpegSuperResolution {
      * This keeps the 50 MP working set within the existing heap budget.
      */
     private static void addSamples(Bitmap output,byte[] weights,Bitmap moving,
-            Warp warp,int[] sourceRow,int[] unusedOutputRow) {
+            byte[] referenceGray,Warp warp,int[] sourceRow,int[] rejectedSamples) {
         int w=moving.getWidth(),h=moving.getHeight(),ow=output.getWidth(),oh=output.getHeight();
         double minDy=warp.minimumDy(),maxDy=warp.maximumDy();
         int maxRows=(int)Math.ceil(2.0*(maxDy-minDy))+6;
@@ -295,10 +298,20 @@ final class JpegSuperResolution {
             for(int x=0;x<w;x++) {
                 double rx=x-warp.dxAt(x,y);
                 double ry=y-warp.dyAt(x,y);
+                if (rx < 1 || ry < 1 || rx >= w - 2 || ry >= h - 2) continue;
+                int referenceLuma=sampleGray(referenceGray,w,h,rx,ry);
+                int pixel=sourceRow[x];
+                int movingLuma=(77*((pixel>>>16)&255)+150*((pixel>>>8)&255)+29*(pixel&255))>>>8;
+                // The burst is exposure-locked. Large luminance disagreement is
+                // therefore more likely to be subject motion, occlusion, or a bad
+                // local warp than useful high-frequency information.
+                if (Math.abs(movingLuma-referenceLuma)>MOTION_REJECTION_THRESHOLD) {
+                    rejectedSamples[0]++;
+                    continue;
+                }
                 double fx=2.0*rx, fy=2.0*ry;
                 int x0=(int)Math.floor(fx),y0=(int)Math.floor(fy);
                 double tx=fx-x0,ty=fy-y0;
-                int pixel=sourceRow[x];
                 splat(outputRows,weights,ow,oh,minOy,x0,y0,pixel,(1.0-tx)*(1.0-ty));
                 splat(outputRows,weights,ow,oh,minOy,x0+1,y0,pixel,tx*(1.0-ty));
                 splat(outputRows,weights,ow,oh,minOy,x0,y0+1,pixel,(1.0-tx)*ty);
@@ -307,6 +320,16 @@ final class JpegSuperResolution {
             for(int k=0;k<rowCount;k++)
                 output.setPixels(outputRows[k],0,ow,0,minOy+k,ow,1);
         }
+    }
+
+
+    private static int sampleGray(byte[] gray,int width,int height,double x,double y) {
+        int x0=(int)Math.floor(x),y0=(int)Math.floor(y);
+        int x1=Math.min(width-1,x0+1),y1=Math.min(height-1,y0+1);
+        double tx=x-x0,ty=y-y0;
+        double top=(gray[y0*width+x0]&255)*(1-tx)+(gray[y0*width+x1]&255)*tx;
+        double bottom=(gray[y1*width+x0]&255)*(1-tx)+(gray[y1*width+x1]&255)*tx;
+        return (int)Math.round(top*(1-ty)+bottom*ty);
     }
 
     private static void splat(int[][] outputRows,byte[] weights,int width,int height,
