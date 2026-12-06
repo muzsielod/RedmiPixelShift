@@ -497,16 +497,38 @@ final class JpegSuperResolution {
         double minDy=warp.minimumDy(),maxDy=warp.maximumDy();
         int maxRows=(int)Math.ceil(2.0*(maxDy-minDy))+6;
         int[][] outputRows=new int[Math.max(6,maxRows)][ow];
+        // A rolling cache keeps overlapping destination rows in memory across
+        // adjacent source rows. The previous implementation fetched and wrote
+        // the same output rows repeatedly (typically 3–6 times per source row).
+        int firstBufferedY=-1,bufferedCount=0;
         for(int y=0;y<h;y++) {
             // Include both rows touched by bilinear splatting, plus a safety row.
             int minOy=Math.max(0,(int)Math.floor(2.0*(y-maxDy))-1);
             int maxOy=Math.min(oh-1,(int)Math.floor(2.0*(y-minDy))+2);
             if(maxOy<minOy)continue;
-            int rowCount=maxOy-minOy+1;
-            if(rowCount>outputRows.length)
+            if(firstBufferedY<0) firstBufferedY=minOy;
+            int flushCount=Math.max(0,Math.min(bufferedCount,minOy-firstBufferedY));
+            for(int k=0;k<flushCount;k++)
+                output.setPixels(outputRows[k],0,ow,0,firstBufferedY+k,ow,1);
+            for(int k=0;k<bufferedCount-flushCount;k++)
+                outputRows[k]=outputRows[k+flushCount];
+            firstBufferedY+=flushCount;
+            bufferedCount-=flushCount;
+            // The mapping is monotonic in source y; adjacent ranges overlap.
+            // Keep a defensive gap path for unusually large local displacement.
+            if(firstBufferedY<minOy) {
+                firstBufferedY=minOy;
+                bufferedCount=0;
+            }
+            while(firstBufferedY+bufferedCount<=maxOy) {
+                if(bufferedCount>=outputRows.length)
+                    throw new IllegalStateException("Local motion field exceeded its row buffer.");
+                output.getPixels(outputRows[bufferedCount],0,ow,0,
+                        firstBufferedY+bufferedCount,ow,1);
+                bufferedCount++;
+            }
+            if(bufferedCount>outputRows.length)
                 throw new IllegalStateException("Local motion field exceeded its row buffer.");
-            for(int k=0;k<rowCount;k++)
-                output.getPixels(outputRows[k],0,ow,0,minOy+k,ow,1);
             moving.getPixels(sourceRow,0,w,0,y,w,1);
             for(int x=0;x<w;x++) {
                 double rx=x-warp.dxAt(x,y);
@@ -552,14 +574,14 @@ final class JpegSuperResolution {
                 double fx=2.0*rx, fy=2.0*ry;
                 int x0=(int)Math.floor(fx),y0=(int)Math.floor(fy);
                 double tx=fx-x0,ty=fy-y0;
-                splat(outputRows,weights,frameCoverage,ow,oh,minOy,x0,y0,pixel,(1.0-tx)*(1.0-ty),sampleFrameWeight,frameId);
-                splat(outputRows,weights,frameCoverage,ow,oh,minOy,x0+1,y0,pixel,tx*(1.0-ty),sampleFrameWeight,frameId);
-                splat(outputRows,weights,frameCoverage,ow,oh,minOy,x0,y0+1,pixel,(1.0-tx)*ty,sampleFrameWeight,frameId);
-                splat(outputRows,weights,frameCoverage,ow,oh,minOy,x0+1,y0+1,pixel,tx*ty,sampleFrameWeight,frameId);
+                splat(outputRows,weights,frameCoverage,ow,oh,firstBufferedY,x0,y0,pixel,(1.0-tx)*(1.0-ty),sampleFrameWeight,frameId);
+                splat(outputRows,weights,frameCoverage,ow,oh,firstBufferedY,x0+1,y0,pixel,tx*(1.0-ty),sampleFrameWeight,frameId);
+                splat(outputRows,weights,frameCoverage,ow,oh,firstBufferedY,x0,y0+1,pixel,(1.0-tx)*ty,sampleFrameWeight,frameId);
+                splat(outputRows,weights,frameCoverage,ow,oh,firstBufferedY,x0+1,y0+1,pixel,tx*ty,sampleFrameWeight,frameId);
             }
-            for(int k=0;k<rowCount;k++)
-                output.setPixels(outputRows[k],0,ow,0,minOy+k,ow,1);
         }
+        for(int k=0;k<bufferedCount;k++)
+            output.setPixels(outputRows[k],0,ow,0,firstBufferedY+k,ow,1);
     }
 
 
