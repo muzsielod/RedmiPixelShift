@@ -93,6 +93,24 @@ public final class MainActivity extends Activity {
         subtitle.setTextSize(13);
         root.addView(subtitle, new LinearLayout.LayoutParams(-1, dp(30)));
 
+        Button runAnalyzer = new Button(this);
+        runAnalyzer.setText("Run camera analyzer");
+        runAnalyzer.setOnClickListener(v -> refreshReport());
+        root.addView(runAnalyzer, new LinearLayout.LayoutParams(-1, dp(44)));
+
+        Button analyzeDng = new Button(this);
+        analyzeDng.setText("Analyze selected DNG frames");
+        analyzeDng.setOnClickListener(v -> {
+            fusionSelection = false;
+            chooseDngFiles();
+        });
+        root.addView(analyzeDng, new LinearLayout.LayoutParams(-1, dp(44)));
+
+        Button saveLog = new Button(this);
+        saveLog.setText("Save diagnostic log to file");
+        saveLog.setOnClickListener(v -> saveReport());
+        root.addView(saveLog, new LinearLayout.LayoutParams(-1, dp(44)));
+
         Button chooseFolder = new Button(this);
         chooseFolder.setText("Choose capture save folder");
         chooseFolder.setOnClickListener(v -> chooseDngFolder());
@@ -181,15 +199,23 @@ public final class MainActivity extends Activity {
 
     private void refreshReport() {
         try {
-            latestReport = buildReport();
+            StringBuilder report = new StringBuilder();
+            if (latestReport != null && !latestReport.trim().isEmpty()) {
+                report.append(latestReport).append("\n\n");
+            }
+            report.append("CAMERA CAPABILITY ANALYSIS\n").append(buildReport());
             String previousCrash = CrashLog.read(this);
             if (!previousCrash.isEmpty()) {
-                latestReport += "\n\nPREVIOUS APP CRASH (captured automatically)\n" + previousCrash;
+                report.append("\n\nPREVIOUS APP CRASH (captured automatically)\n").append(previousCrash);
             }
+            latestReport = report.toString();
             reportView.setText(latestReport);
+            captureStatus.setText("Camera analyzer completed.");
         } catch (Exception e) {
-            latestReport = "Camera inspection failed\n\n" + e.getClass().getSimpleName() + ": " + e.getMessage();
+            String failure = "CAMERA ANALYZER FAILED\n\n" + e.getClass().getSimpleName() + ": " + e.getMessage();
+            latestReport = (latestReport == null || latestReport.isEmpty()) ? failure : latestReport + "\n\n" + failure;
             reportView.setText(latestReport);
+            captureStatus.setText("Camera analyzer failed.");
         }
     }
 
@@ -201,7 +227,7 @@ public final class MainActivity extends Activity {
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("text/plain");
-        intent.putExtra(Intent.EXTRA_TITLE, "RedmiPixelShift-camera-report.txt");
+        intent.putExtra(Intent.EXTRA_TITLE, "RedmiPixelShift-diagnostic-log.txt");
         try {
             startActivityForResult(intent, SAVE_REPORT_REQUEST);
         } catch (Exception e) {

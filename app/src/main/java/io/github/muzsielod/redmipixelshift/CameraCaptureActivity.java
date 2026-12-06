@@ -144,11 +144,7 @@ public final class CameraCaptureActivity extends Activity {
         status.setTextSize(12);
         status.setGravity(Gravity.CENTER);
         status.setPadding(0, 0, 0, dp(10));
-        status.setOnLongClickListener(v -> {
-            startActivity(new Intent(CameraCaptureActivity.this, MainActivity.class));
-            return true;
-        });
-        status.setContentDescription("Capture status. Long-press for camera diagnostics.");
+        status.setContentDescription("Capture status.");
         panel.addView(status, new LinearLayout.LayoutParams(-1, -2));
 
         LinearLayout controls = new LinearLayout(this);
@@ -160,6 +156,17 @@ public final class CameraCaptureActivity extends Activity {
             frameCount = frameCount == 4 ? 8 : 4;
             countButton.setText(frameCount + " FRAMES");
         });
+        countButton.setOnLongClickListener(v -> {
+            if (busy.get()) {
+                Toast.makeText(CameraCaptureActivity.this,
+                        "Diagnostics are unavailable during capture or reconstruction.",
+                        Toast.LENGTH_SHORT).show();
+                return true;
+            }
+            startActivity(new Intent(CameraCaptureActivity.this, MainActivity.class));
+            return true;
+        });
+        countButton.setContentDescription("Frame count. Tap to switch between 4 and 8 frames. Long-press to open diagnostics.");
         controls.addView(countButton, new LinearLayout.LayoutParams(0, dp(58), 1f));
 
         shutterButton = new Button(this);
