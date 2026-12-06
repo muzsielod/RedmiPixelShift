@@ -44,13 +44,38 @@ final class JpegSuperResolution {
         if (uris == null || uris.size() < 2 || uris.size() > 8)
             throw new IOException("Select 2–8 JPEG frames.");
         long processingStarted=System.nanoTime();
-        Bitmap reference = decode(resolver, uris.get(0));
+        Bitmap reference = null;
         Bitmap output = null;
         byte[] referenceGray = null;
         byte[] counts = null;
         try {
-            int width=reference.getWidth(), height=reference.getHeight();
-            if (width < 256 || height < 256) throw new IOException("JPEG frames are too small for reliable registration.");
+            int width=-1, height=-1;
+            List<Double> sharpnessByFrame=new ArrayList<>();
+            double referenceSharpness=-1.0;
+            int referenceIndex=0;
+            for(int i=0;i<uris.size();i++) {
+                Bitmap candidate=decode(resolver,uris.get(i));
+                try {
+                    if(width<0) {
+                        width=candidate.getWidth();
+                        height=candidate.getHeight();
+                        if(width<256 || height<256)
+                            throw new IOException("JPEG frames are too small for reliable registration.");
+                    } else if(candidate.getWidth()!=width || candidate.getHeight()!=height) {
+                        throw new IOException("All JPEGs must have identical dimensions.");
+                    }
+                    double sharpness=laplacianVariance(toGray(candidate),width,height);
+                    sharpnessByFrame.add(sharpness);
+                    if(sharpness>referenceSharpness) {
+                        referenceSharpness=sharpness;
+                        referenceIndex=i;
+                    }
+                } finally {
+                    candidate.recycle();
+                }
+            }
+            reference=decode(resolver,uris.get(referenceIndex));
+            referenceGray=toGray(reference);
             long sourcePixels=(long)width*height;
             long outputPixels=(long)width*2L*(long)height*2L;
             // Peak live allocations are approximately:
@@ -63,8 +88,6 @@ final class JpegSuperResolution {
             if (required > available*0.82) {
                 throw new IOException("The app heap is too small for a 2× ("+(width*2)+"×"+(height*2)+") output. This build requests Android large-heap mode; restart the app and retry. If it still fails, we need a lower-memory tiled output pipeline.");
             }
-            referenceGray=toGray(reference);
-            double referenceSharpness=laplacianVariance(referenceGray,width,height);
             int outWidth=width*2, outHeight=height*2;
             try {
                 output=Bitmap.createBitmap(outWidth,outHeight,Bitmap.Config.ARGB_8888);
@@ -94,6 +117,7 @@ final class JpegSuperResolution {
             lines.add("Output: "+outWidth+"×"+outHeight+" ("+String.format(java.util.Locale.US,"%.2f",outputPixels/1_000_000.0)+" MP)");
             lines.add("Input: "+uris.size()+" processed JPEG frames.");
             lines.add("Method: confidence-checked 3×3 local displacement grid; sub-pixel bilinear splatting into a 2× grid with linear-light weighted fusion; unsampled locations use filtered reference enlargement.");
+            lines.add("Reference frame: "+(referenceIndex+1)+"/"+uris.size()+" (automatically selected as the sharpest frame by Laplacian variance).");
             lines.add("Reference sharpness (Laplacian variance): "+String.format(java.util.Locale.US,"%.2f",referenceSharpness));
             int fused=1;
             int[] rejectedSamples={0};
@@ -101,7 +125,8 @@ final class JpegSuperResolution {
             phaseBins[0]=true; // Reference frame defines the zero-offset phase.
             double minX=Double.POSITIVE_INFINITY,maxX=Double.NEGATIVE_INFINITY;
             double minY=Double.POSITIVE_INFINITY,maxY=Double.NEGATIVE_INFINITY;
-            for(int frame=1;frame<uris.size();frame++) {
+            for(int frame=0;frame<uris.size();frame++) {
+                if(frame==referenceIndex) continue;
                 Bitmap moving=decode(resolver,uris.get(frame));
                 try {
                     if(moving.getWidth()!=width || moving.getHeight()!=height)
@@ -190,6 +215,23 @@ final class JpegSuperResolution {
             }
         }
         return gray;
+    }
+
+    static int selectReferenceIndex(List<Double> sharpnessValues) {
+        if(sharpnessValues==null || sharpnessValues.isEmpty())
+            throw new IllegalArgumentException("At least one sharpness value is required.");
+        int bestIndex=0;
+        double bestValue=Double.NEGATIVE_INFINITY;
+        for(int i=0;i<sharpnessValues.size();i++) {
+            Double value=sharpnessValues.get(i);
+            if(value!=null && Double.isFinite(value) && value>bestValue) {
+                bestValue=value;
+                bestIndex=i;
+            }
+        }
+        if(bestValue==Double.NEGATIVE_INFINITY)
+            throw new IllegalArgumentException("No finite sharpness values are available.");
+        return bestIndex;
     }
 
     static Estimate estimate(byte[] a,byte[] b,int width,int height) {
