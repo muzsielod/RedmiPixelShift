@@ -66,6 +66,18 @@ public class JpegSuperResolutionTest {
         assertTrue("Sub-pixel alignment must retain a confident peak",estimate.score>0.25);
     }
 
+    @Test public void adaptiveMotionThresholdIsStrictInFlatAreasAndTolerantAtEdges() {
+        int width=16,height=16;
+        byte[] flat=new byte[width*height];
+        java.util.Arrays.fill(flat,(byte)100);
+        assertEquals(28,JpegSuperResolution.adaptiveMotionThreshold(flat,width,height,8,8));
+
+        byte[] edge=new byte[width*height];
+        for(int y=0;y<height;y++) for(int x=0;x<width;x++)
+            edge[y*width+x]=(byte)(x<8?20:220);
+        assertEquals(56,JpegSuperResolution.adaptiveMotionThreshold(edge,width,height,8,8));
+    }
+
     @Test public void registrationRejectsFlatImagesWithNoVariance() {
         int width=512,height=512;
         byte[] flat=new byte[width*height];
