@@ -3,8 +3,20 @@ package io.github.muzsielod.redmipixelshift;
 import org.junit.Test;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
+import java.util.Arrays;
 
 public class JpegSuperResolutionTest {
+    @Test public void referenceSelectionChoosesSharpestFrameNotFirstFrame() {
+        int selected=JpegSuperResolution.selectReferenceIndex(
+                Arrays.asList(27.34,62.79,63.31,63.59,62.76,63.99,62.59,61.73));
+        assertEquals("The sharpest frame should become the fusion reference",5,selected);
+    }
+
+    @Test public void referenceSelectionKeepsFirstFrameOnSharpnessTie() {
+        int selected=JpegSuperResolution.selectReferenceIndex(Arrays.asList(40.0,40.0,39.0));
+        assertEquals(0,selected);
+    }
+
     @Test public void registrationFindsKnownTranslation() {
         int width=512,height=512;
         byte[] reference=new byte[width*height];
