@@ -66,8 +66,19 @@ public final class MainActivity extends Activity {
         buildUi();
         String savedFolder = getPreferences(MODE_PRIVATE).getString("dng_folder_uri", null);
         if (savedFolder != null) dngFolderUri = Uri.parse(savedFolder);
+        String captureFolder = getIntent().getStringExtra("capture_folder_uri");
+        if (captureFolder != null && !captureFolder.isEmpty()) {
+            DiagnosticsStore.readReport(this);
+        }
         captureStatus.setText(dngFolderUri == null ? "DNG folder: not selected" : "DNG folder: selected");
-        reportView.setText("Ready. Capture a JPEG burst for fast 2× reconstruction, or use the RAW/DNG path.");
+        String savedDiagnostics = DiagnosticsStore.readReport(this);
+        if (savedDiagnostics.isEmpty()) {
+            reportView.setText("Ready. Capture a JPEG burst for fast 2× reconstruction, or use the RAW/DNG path.");
+        } else {
+            latestReport = savedDiagnostics;
+            reportView.setText(latestReport);
+            captureStatus.setText("Latest camera reconstruction diagnostics loaded.");
+        }
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.CAMERA}, CAMERA_PERMISSION_REQUEST);
         }
@@ -97,6 +108,11 @@ public final class MainActivity extends Activity {
         runAnalyzer.setText("Run camera analyzer");
         runAnalyzer.setOnClickListener(v -> refreshReport());
         root.addView(runAnalyzer, new LinearLayout.LayoutParams(-1, dp(44)));
+
+        Button latestBurst = new Button(this);
+        latestBurst.setText("Analyze latest camera JPEG burst");
+        latestBurst.setOnClickListener(v -> analyzeLatestCameraBurst());
+        root.addView(latestBurst, new LinearLayout.LayoutParams(-1, dp(44)));
 
         Button analyzeDng = new Button(this);
         analyzeDng.setText("Analyze selected DNG frames");
@@ -145,7 +161,7 @@ public final class MainActivity extends Activity {
         root.addView(fuseFrames, new LinearLayout.LayoutParams(-1, dp(48)));
 
         Button superResolution = new Button(this);
-        superResolution.setText("Create 2× image from selected JPEGs");
+        superResolution.setText("Reconstruct 2× from selected JPEG frames");
         superResolution.setOnClickListener(v -> chooseJpegFiles());
         root.addView(superResolution, new LinearLayout.LayoutParams(-1, dp(48)));
 
@@ -224,6 +240,7 @@ public final class MainActivity extends Activity {
             Toast.makeText(this, "No report is available yet. Refresh the report first.", Toast.LENGTH_SHORT).show();
             return;
         }
+        DiagnosticsStore.saveReport(this, latestReport);
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("text/plain");
@@ -246,7 +263,6 @@ public final class MainActivity extends Activity {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
-        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/x-adobe-dng", "application/octet-stream"});
         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         try {
@@ -260,7 +276,6 @@ public final class MainActivity extends Activity {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
-        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/x-adobe-dng", "application/octet-stream"});
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         try {
             startActivityForResult(intent, SELECT_PREVIEW_DNG_REQUEST);
@@ -272,7 +287,7 @@ public final class MainActivity extends Activity {
     private void chooseJpegFiles() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("image/jpeg");
+        intent.setType("image/*");
         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         try { startActivityForResult(intent, SELECT_JPEG_FILES_REQUEST); }
@@ -329,6 +344,7 @@ public final class MainActivity extends Activity {
                     latestPreviewIsFusion = false;
                     savePreviewButton.setText("Save RGB preview (.jpg)");
                     latestReport = report;
+                    DiagnosticsStore.saveReport(MainActivity.this, latestReport);
                     reportView.setText(report);
                     previewInProgress = false;
                     captureStatus.setText("RGB preview generated — " + completed.getWidth() + "x" + completed.getHeight() + ".");
@@ -422,6 +438,7 @@ public final class MainActivity extends Activity {
             String analysis = result.toString();
             runOnUiThread(() -> {
                 latestReport = latestReport + "\n\n" + analysis;
+                DiagnosticsStore.saveReport(MainActivity.this, latestReport);
                 reportView.setText(latestReport);
                 captureStatus.setText("DNG metadata and registration analysis complete — " + files.size() + " file(s).");
                 Toast.makeText(MainActivity.this, "DNG registration analysis complete.", Toast.LENGTH_SHORT).show();
@@ -475,7 +492,9 @@ public final class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     previewInProgress = false;
                     captureStatus.setText("Fusion failed: " + e.getMessage());
-                    reportView.setText("FUSION FAILED\n" + e.getClass().getSimpleName() + ": " + e.getMessage());
+                    latestReport = "FUSION FAILED\n" + e.getClass().getSimpleName() + ": " + e.getMessage();
+                    DiagnosticsStore.saveReport(MainActivity.this, latestReport);
+                    reportView.setText(latestReport);
                     Toast.makeText(MainActivity.this, "Fusion failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
                 });
             }
@@ -496,45 +515,124 @@ public final class MainActivity extends Activity {
         List<Uri> files = new ArrayList<>();
         if (data.getClipData() != null) {
             ClipData clip = data.getClipData();
-            for (int i=0;i<clip.getItemCount();i++) {
-                Uri uri=clip.getItemAt(i).getUri(); if(uri!=null) files.add(uri);
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                Uri uri = clip.getItemAt(i).getUri();
+                if (uri != null) files.add(uri);
             }
-        } else if(data.getData()!=null) files.add(data.getData());
-        if(files.size()<2 || files.size()>8) {
-            captureStatus.setText("Select between 2 and 8 JPEG frames.");
-            Toast.makeText(this,"Select 2 to 8 JPEG frames.",Toast.LENGTH_LONG).show();
+        } else if (data.getData() != null) {
+            files.add(data.getData());
+        }
+        processJpegUris(files, "Manually selected JPEG frames");
+    }
+
+    private void analyzeLatestCameraBurst() {
+        Uri folder = DiagnosticsStore.readCaptureFolder(this);
+        List<String> names = DiagnosticsStore.readCaptureNames(this);
+        if (folder == null || names.size() < 2) {
+            Toast.makeText(this, "No recent camera burst is available. Capture a new burst first.", Toast.LENGTH_LONG).show();
             return;
         }
-        final List<Uri> selected=new ArrayList<>(files);
-        if(previewInProgress) { Toast.makeText(this,"Image processing is already running.",Toast.LENGTH_SHORT).show(); return; }
-        previewInProgress=true;
-        captureStatus.setText("Registering JPEG frames and reconstructing 2× output…");
+        captureStatus.setText("Finding the latest captured JPEG frames…");
         new Thread(() -> {
-            JpegSuperResolution.Result result=null;
             try {
-                result=JpegSuperResolution.process(selected,getContentResolver());
-                Bitmap completed=result.bitmap;
-                String report=result.report;
-                JpegSuperResolution.Result finalResult=result;
+                List<Uri> files = findCapturedUris(folder, names);
+                if (files.size() != names.size()) {
+                    throw new IOException("Found " + files.size() + " of " + names.size()
+                            + " original frames in the saved capture folder.");
+                }
+                runOnUiThread(() -> processJpegUris(files, "Latest camera capture burst"));
+            } catch (Exception e) {
+                String failure = "LATEST CAMERA BURST ANALYSIS FAILED\n"
+                        + e.getClass().getSimpleName() + ": " + e.getMessage();
                 runOnUiThread(() -> {
-                    Bitmap previous=latestPreview;
-                    latestPreview=completed; latestPreviewIsFusion=true;
-                    previewView.setImageBitmap(completed); previewView.setVisibility(View.VISIBLE);
-                    savePreviewButton.setEnabled(true); savePreviewButton.setText("Save 2× reconstructed JPEG");
-                    latestReport=report; reportView.setText(report); previewInProgress=false;
-                    captureStatus.setText("2× reconstruction complete — "+completed.getWidth()+"×"+completed.getHeight()+".");
-                    if(previous!=null && previous!=completed && !previous.isRecycled()) previous.recycle();
-                    Toast.makeText(MainActivity.this,"2× image reconstructed.",Toast.LENGTH_LONG).show();
-                });
-            } catch(Exception e) {
-                if(result!=null && result.bitmap!=null && !result.bitmap.isRecycled()) result.bitmap.recycle();
-                runOnUiThread(() -> {
-                    previewInProgress=false; captureStatus.setText("JPEG reconstruction failed: "+e.getMessage());
-                    reportView.setText("JPEG RECONSTRUCTION FAILED\n"+e.getClass().getSimpleName()+": "+e.getMessage());
-                    Toast.makeText(MainActivity.this,"Reconstruction failed: "+e.getMessage(),Toast.LENGTH_LONG).show();
+                    latestReport = failure;
+                    DiagnosticsStore.saveReport(MainActivity.this, latestReport);
+                    reportView.setText(latestReport);
+                    captureStatus.setText("Could not load the latest camera burst.");
+                    Toast.makeText(MainActivity.this, e.getMessage(), Toast.LENGTH_LONG).show();
                 });
             }
-        },"JpegSuperResolution").start();
+        }, "FindLatestPixelShiftBurst").start();
+    }
+
+    private List<Uri> findCapturedUris(Uri folder, List<String> names) throws Exception {
+        java.util.Map<String, Uri> found = new java.util.HashMap<>();
+        String treeId = DocumentsContract.getTreeDocumentId(folder);
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(folder, treeId);
+        String[] columns = {DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME};
+        try (Cursor cursor = getContentResolver().query(children, columns, null, null, null)) {
+            if (cursor == null) throw new IOException("Could not list the saved camera folder.");
+            int idColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID);
+            int nameColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
+            while (cursor.moveToNext()) {
+                String name = cursor.getString(nameColumn);
+                if (names.contains(name)) {
+                    String documentId = cursor.getString(idColumn);
+                    found.put(name, DocumentsContract.buildDocumentUriUsingTree(folder, documentId));
+                }
+            }
+        }
+        List<Uri> ordered = new ArrayList<>();
+        for (String name : names) {
+            Uri uri = found.get(name);
+            if (uri != null) ordered.add(uri);
+        }
+        return ordered;
+    }
+
+    private void processJpegUris(List<Uri> files, String sourceDescription) {
+        if (files == null || files.size() < 2 || files.size() > 8) {
+            captureStatus.setText("Select between 2 and 8 JPEG frames.");
+            Toast.makeText(this, "Select 2 to 8 JPEG frames.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        final List<Uri> selected = new ArrayList<>(files);
+        if (previewInProgress) {
+            Toast.makeText(this, "Image processing is already running.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        previewInProgress = true;
+        captureStatus.setText("Registering JPEG frames and reconstructing 2× output…");
+        new Thread(() -> {
+            JpegSuperResolution.Result result = null;
+            try {
+                result = JpegSuperResolution.process(selected, getContentResolver());
+                Bitmap completed = result.bitmap;
+                StringBuilder reportBuilder = new StringBuilder(result.report);
+                reportBuilder.append("\nSource: ").append(sourceDescription).append("\nInput files:\n");
+                for (Uri uri : selected) reportBuilder.append(" - ").append(queryDisplayName(uri)).append("\n");
+                String report = reportBuilder.toString();
+                runOnUiThread(() -> {
+                    Bitmap previous = latestPreview;
+                    latestPreview = completed;
+                    latestPreviewIsFusion = true;
+                    previewView.setImageBitmap(completed);
+                    previewView.setVisibility(View.VISIBLE);
+                    savePreviewButton.setEnabled(true);
+                    savePreviewButton.setText("Save 2× reconstructed JPEG");
+                    latestReport = report;
+                    DiagnosticsStore.saveReport(MainActivity.this, latestReport);
+                    reportView.setText(report);
+                    previewInProgress = false;
+                    captureStatus.setText("2× reconstruction complete — " + completed.getWidth() + "×" + completed.getHeight() + ".");
+                    if (previous != null && previous != completed && !previous.isRecycled()) previous.recycle();
+                    Toast.makeText(MainActivity.this, "2× image reconstructed.", Toast.LENGTH_LONG).show();
+                });
+            } catch (Exception e) {
+                if (result != null && result.bitmap != null && !result.bitmap.isRecycled()) result.bitmap.recycle();
+                String failure = "JPEG RECONSTRUCTION FAILED\n" + e.getClass().getSimpleName() + ": " + e.getMessage()
+                        + "\nSource: " + sourceDescription + "\nSelected frames: " + selected.size();
+                runOnUiThread(() -> {
+                    previewInProgress = false;
+                    captureStatus.setText("JPEG reconstruction failed: " + e.getMessage());
+                    latestReport = failure;
+                    DiagnosticsStore.saveReport(MainActivity.this, latestReport);
+                    reportView.setText(latestReport);
+                    Toast.makeText(MainActivity.this, "Reconstruction failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                });
+            }
+        }, "JpegSuperResolution").start();
     }
 
     private void startJpegCapture(int frameCount) {
