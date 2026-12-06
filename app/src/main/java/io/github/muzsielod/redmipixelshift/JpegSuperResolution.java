@@ -78,7 +78,9 @@ final class JpegSuperResolution {
             for(int y=0;y<height;y++) {
                 reference.getPixels(sourceRow,0,width,0,y,width,1);
                 output.getPixels(outputRow,0,outWidth,0,y*2,outWidth,1);
-                for(int x=0;x<width;x++) counts[(y*2)*outWidth+x*2]=1;
+                // The reference frame contributes real samples at even/even
+                // coordinates. Weight units are fixed-point (16 == one full sample).
+                for(int x=0;x<width;x++) counts[(y*2)*outWidth+x*2]=16;
             }
             reference.recycle(); reference=null;
 
@@ -86,7 +88,7 @@ final class JpegSuperResolution {
             lines.add("JPEG MULTI-FRAME SUPER-RESOLUTION");
             lines.add("Output: "+outWidth+"×"+outHeight+" ("+String.format(java.util.Locale.US,"%.2f",outputPixels/1_000_000.0)+" MP)");
             lines.add("Input: "+uris.size()+" processed JPEG frames.");
-            lines.add("Method: full-resolution registration with a confidence-checked 3×3 local displacement grid; 2× sample-grid reconstruction; unsampled locations initialized from a filtered reference enlargement.");
+            lines.add("Method: confidence-checked 3×3 local displacement grid; sub-pixel bilinear splatting into a 2× grid with linear-light weighted fusion; unsampled locations use filtered reference enlargement.");
             lines.add("Reference sharpness (Laplacian variance): "+String.format(java.util.Locale.US,"%.2f",referenceSharpness));
             int fused=1;
             double minX=Double.POSITIVE_INFINITY,maxX=Double.NEGATIVE_INFINITY;
@@ -124,11 +126,11 @@ final class JpegSuperResolution {
             lines.add("Observed translation span: X="+String.format(java.util.Locale.US,"%.2f",phaseX)+
                     " px, Y="+String.format(java.util.Locale.US,"%.2f",phaseY)+" px.");
             long sampled=0,multiple=0;
-            for(byte count:counts) { int n=count&255; if(n>0)sampled++; if(n>1)multiple++; }
+            for(byte count:counts) { int n=count&255; if(n>0)sampled++; if(n>16)multiple++; }
             lines.add("Frames combined: "+fused+"/"+uris.size()+".");
             lines.add("Reconstruction coverage: "+String.format(java.util.Locale.US,"%.1f",100.0*sampled/outputPixels)+
-                    "% of output pixels received at least one captured sample; "+String.format(java.util.Locale.US,"%.1f",100.0*multiple/outputPixels)+
-                    "% received overlapping samples. Remaining pixels rely on the reference enlargement.");
+                    "% of output pixels received weighted source samples; "+String.format(java.util.Locale.US,"%.1f",100.0*multiple/outputPixels)+
+                    "% received contributions from more than one frame. Remaining pixels rely on the reference enlargement.");
             long elapsedMs=(System.nanoTime()-processingStarted)/1_000_000L;
             lines.add("Processing time: "+(elapsedMs/1000.0)+" seconds.");
             lines.add("Important: 2× dimensions do not guarantee 4× resolved detail. Actual gain depends on sub-pixel diversity, lens sharpness, motion and JPEG processing. Translation-only registration cannot correct rotation, parallax, rolling shutter or moving subjects.");
@@ -260,45 +262,79 @@ final class JpegSuperResolution {
         return Math.max(-0.5,Math.min(0.5,0.5*(left-right)/d));
     }
 
-    private static void addSamples(Bitmap output,byte[] counts,Bitmap moving,
+    /**
+     * Forward-splats each registered source sample onto the continuous 2x
+     * reconstruction grid. The former nearest-pixel rounding left most
+     * high-resolution locations empty and produced a visibly blocky/checkerboard
+     * result. Bilinear splatting distributes each measurement by its geometric
+     * footprint; accumulation is performed in linear light.
+     *
+     * The byte weight plane is fixed-point: 16 units represent one full sample.
+     * This keeps the 50 MP working set within the existing heap budget.
+     */
+    private static void addSamples(Bitmap output,byte[] weights,Bitmap moving,
             Warp warp,int[] sourceRow,int[] unusedOutputRow) {
         int w=moving.getWidth(),h=moving.getHeight(),ow=output.getWidth(),oh=output.getHeight();
         double minDy=warp.minimumDy(),maxDy=warp.maximumDy();
-        int maxRows=(int)Math.ceil(2.0*(maxDy-minDy))+4;
-        int[][] outputRows=new int[Math.max(4,maxRows)][ow];
+        int maxRows=(int)Math.ceil(2.0*(maxDy-minDy))+6;
+        int[][] outputRows=new int[Math.max(6,maxRows)][ow];
         for(int y=0;y<h;y++) {
+            // Include both rows touched by bilinear splatting, plus a safety row.
             int minOy=Math.max(0,(int)Math.floor(2.0*(y-maxDy))-1);
-            int maxOy=Math.min(oh-1,(int)Math.ceil(2.0*(y-minDy))+1);
+            int maxOy=Math.min(oh-1,(int)Math.floor(2.0*(y-minDy))+2);
             if(maxOy<minOy)continue;
             int rowCount=maxOy-minOy+1;
-            if(rowCount>outputRows.length)throw new IllegalStateException("Local motion field exceeded its row buffer.");
-            for(int k=0;k<rowCount;k++) output.getPixels(outputRows[k],0,ow,0,minOy+k,ow,1);
+            if(rowCount>outputRows.length)
+                throw new IllegalStateException("Local motion field exceeded its row buffer.");
+            for(int k=0;k<rowCount;k++)
+                output.getPixels(outputRows[k],0,ow,0,minOy+k,ow,1);
             moving.getPixels(sourceRow,0,w,0,y,w,1);
             for(int x=0;x<w;x++) {
-                double localDx=warp.dxAt(x,y),localDy=warp.dyAt(x,y);
-                int ox=(int)Math.round(2.0*(x-localDx));
-                int oy=(int)Math.round(2.0*(y-localDy));
-                if(ox<0||ox>=ow||oy<minOy||oy>maxOy)continue;
-                int index=oy*ow+ox;
-                int count=counts[index]&255;
-                int p=sourceRow[x];
-                int[] destinationRow=outputRows[oy-minOy];
-                if(count==0) destinationRow[ox]=p;
-                else if(count<8) destinationRow[ox]=average(destinationRow[ox],p,count);
-                if(count<8) counts[index]=(byte)(count+1);
+                double rx=x-warp.dxAt(x,y);
+                double ry=y-warp.dyAt(x,y);
+                double fx=2.0*rx, fy=2.0*ry;
+                int x0=(int)Math.floor(fx),y0=(int)Math.floor(fy);
+                double tx=fx-x0,ty=fy-y0;
+                int pixel=sourceRow[x];
+                splat(outputRows,weights,ow,oh,minOy,x0,y0,pixel,(1.0-tx)*(1.0-ty));
+                splat(outputRows,weights,ow,oh,minOy,x0+1,y0,pixel,tx*(1.0-ty));
+                splat(outputRows,weights,ow,oh,minOy,x0,y0+1,pixel,(1.0-tx)*ty);
+                splat(outputRows,weights,ow,oh,minOy,x0+1,y0+1,pixel,tx*ty);
             }
-            for(int k=0;k<rowCount;k++) output.setPixels(outputRows[k],0,ow,0,minOy+k,ow,1);
+            for(int k=0;k<rowCount;k++)
+                output.setPixels(outputRows[k],0,ow,0,minOy+k,ow,1);
         }
     }
 
-    private static int average(int a,int b,int count) {
-        int r=averageChannel((a>>>16)&255,(b>>>16)&255,count);
-        int g=averageChannel((a>>>8)&255,(b>>>8)&255,count);
-        int bl=averageChannel(a&255,b&255,count);
-        return 0xff000000|(r<<16)|(g<<8)|bl;
+    private static void splat(int[][] outputRows,byte[] weights,int width,int height,
+            int firstOutputY,int x,int y,int sample,double fraction) {
+        if(fraction<=0.0001 || x<0 || x>=width || y<firstOutputY ||
+                y>=height || y>=firstOutputY+outputRows.length) return;
+        int sampleWeight=(int)Math.round(fraction*16.0);
+        if(sampleWeight<=0)return;
+        int index=y*width+x;
+        int oldWeight=weights[index]&255;
+        int total=oldWeight+sampleWeight;
+        int rowIndex=y-firstOutputY;
+        int oldPixel=outputRows[rowIndex][x];
+        if(oldWeight==0) {
+            outputRows[rowIndex][x]=sample;
+        } else {
+            double alpha=sampleWeight/(double)total;
+            outputRows[rowIndex][x]=weightedAverage(oldPixel,sample,alpha);
+        }
+        weights[index]=(byte)Math.min(255,total);
     }
-    private static int averageChannel(int a,int b,int count) {
-        double linear=(SRGB_TO_LINEAR[a]*count+SRGB_TO_LINEAR[b])/(count+1.0);
+
+    private static int weightedAverage(int oldPixel,int sample,double alpha) {
+        int r=weightedChannel((oldPixel>>>16)&255,(sample>>>16)&255,alpha);
+        int g=weightedChannel((oldPixel>>>8)&255,(sample>>>8)&255,alpha);
+        int b=weightedChannel(oldPixel&255,sample&255,alpha);
+        return 0xff000000|(r<<16)|(g<<8)|b;
+    }
+
+    private static int weightedChannel(int oldValue,int newValue,double alpha) {
+        double linear=SRGB_TO_LINEAR[oldValue]*(1.0-alpha)+SRGB_TO_LINEAR[newValue]*alpha;
         int index=(int)Math.max(0,Math.min(65535,Math.round(linear*65535.0)));
         return LINEAR_TO_SRGB[index];
     }
