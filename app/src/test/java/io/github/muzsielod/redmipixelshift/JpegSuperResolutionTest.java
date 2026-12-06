@@ -175,6 +175,61 @@ public class JpegSuperResolutionTest {
         assertEquals("The buffered output row must remain intact",preserved,rows[lastActiveSlot][0]);
     }
 
+    @Test public void fixedPointLinearBlendKeepsLinearLightMidpoint() {
+        int blended=JpegSuperResolution.weightedAverage(0xff000000,0xffffffff,16,32);
+        int red=(blended>>>16)&255;
+        int green=(blended>>>8)&255;
+        int blue=blended&255;
+        assertTrue("A 50% linear-light blend should be brighter than an sRGB midpoint",
+                red>180 && green>180 && blue>180);
+        assertEquals(red,green);
+        assertEquals(green,blue);
+    }
+
+    @Test public void fixedPointLinearBlendPreservesExactEndpoints() {
+        int oldPixel=0xff2468ac;
+        int newPixel=0xffdca864;
+        assertEquals(newPixel,JpegSuperResolution.weightedAverage(oldPixel,newPixel,16,16));
+        assertEquals(oldPixel,JpegSuperResolution.weightedAverage(oldPixel,newPixel,0,16));
+    }
+
+    @Test public void fixedPointLinearBlendStaysWithinOneCodeValueOfDoubleReference() {
+        int state=0x5a17c9e3;
+        for(int i=0;i<1000;i++) {
+            state=state*1664525+1013904223;
+            int oldPixel=0xff000000|(state&0x00ffffff);
+            state=state*1664525+1013904223;
+            int newPixel=0xff000000|(state&0x00ffffff);
+            int sampleWeight=1+((state>>>8)&15);
+            int totalWeight=sampleWeight+((state>>>16)&255);
+            int actual=JpegSuperResolution.weightedAverage(oldPixel,newPixel,
+                    sampleWeight,totalWeight);
+            double alpha=sampleWeight/(double)totalWeight;
+            for(int shift:new int[]{16,8,0}) {
+                int oldValue=(oldPixel>>>shift)&255;
+                int newValue=(newPixel>>>shift)&255;
+                double oldS=oldValue/255.0,newS=newValue/255.0;
+                double oldLinear=oldS<=0.04045?oldS/12.92:Math.pow((oldS+0.055)/1.055,2.4);
+                double newLinear=newS<=0.04045?newS/12.92:Math.pow((newS+0.055)/1.055,2.4);
+                double linear=oldLinear*(1-alpha)+newLinear*alpha;
+                double srgb=linear<=0.0031308?linear*12.92:1.055*Math.pow(linear,1.0/2.4)-0.055;
+                int expected=(int)Math.round(Math.max(0,Math.min(1,srgb))*255.0);
+                int actualChannel=(actual>>>shift)&255;
+                assertTrue("Fixed-point blend must remain visually equivalent to double reference",
+                        Math.abs(actualChannel-expected)<=1);
+            }
+        }
+    }
+
+    @Test public void fixedPointLinearBlendRejectsInvalidWeights() {
+        try {
+            JpegSuperResolution.weightedAverage(0xff000000,0xffffffff,17,16);
+            throw new AssertionError("Invalid blend weights should be rejected");
+        } catch(IllegalArgumentException expected) {
+            assertTrue(expected.getMessage().contains("weights"));
+        }
+    }
+
     @Test public void registrationRejectsFlatImagesWithNoVariance() {
         int width=512,height=512;
         byte[] flat=new byte[width*height];
