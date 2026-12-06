@@ -175,6 +175,69 @@ public class JpegSuperResolutionTest {
         assertEquals("The buffered output row must remain intact",preserved,rows[lastActiveSlot][0]);
     }
 
+    @Test public void rowLocalLinearAccumulatorRoundTripsAllSrgbValues() {
+        int[] weights={1,2,16,128,255};
+        for(int value=0;value<256;value++) {
+            for(int weight:weights) {
+                int sum=JpegSuperResolution.accumulateLinearChannel(0,value,weight);
+                assertEquals("A single weighted value must round-trip exactly",
+                        value,JpegSuperResolution.encodeLinearChannel(sum,weight));
+            }
+        }
+    }
+
+    @Test public void rowLocalLinearAccumulatorStaysCloseToSequentialBlend() {
+        int state=0x6d2b79f5;
+        for(int i=0;i<1000;i++) {
+            state=state*1664525+1013904223;
+            int oldPixel=0xff000000|(state&0x00ffffff);
+            int legacyPixel=oldPixel;
+            int redSum=JpegSuperResolution.accumulateLinearChannel(0,(oldPixel>>>16)&255,2);
+            int greenSum=JpegSuperResolution.accumulateLinearChannel(0,(oldPixel>>>8)&255,2);
+            int blueSum=JpegSuperResolution.accumulateLinearChannel(0,oldPixel&255,2);
+            int totalWeight=2;
+            for(int sample=0;sample<6;sample++) {
+                state=state*1664525+1013904223;
+                int samplePixel=0xff000000|(state&0x00ffffff);
+                int sampleWeight=1+((state>>>16)&15);
+                totalWeight+=sampleWeight;
+                legacyPixel=JpegSuperResolution.weightedAverage(
+                        legacyPixel,samplePixel,sampleWeight,totalWeight);
+                redSum=JpegSuperResolution.accumulateLinearChannel(
+                        redSum,(samplePixel>>>16)&255,sampleWeight);
+                greenSum=JpegSuperResolution.accumulateLinearChannel(
+                        greenSum,(samplePixel>>>8)&255,sampleWeight);
+                blueSum=JpegSuperResolution.accumulateLinearChannel(
+                        blueSum,samplePixel&255,sampleWeight);
+            }
+            int accumulatedPixel=0xff000000|
+                    (JpegSuperResolution.encodeLinearChannel(redSum,totalWeight)<<16)|
+                    (JpegSuperResolution.encodeLinearChannel(greenSum,totalWeight)<<8)|
+                    JpegSuperResolution.encodeLinearChannel(blueSum,totalWeight);
+            for(int shift:new int[]{16,8,0}) {
+                int actual=(accumulatedPixel>>>shift)&255;
+                int expected=(legacyPixel>>>shift)&255;
+                assertTrue("Row-local accumulation should remain visually close to sequential blending",
+                        Math.abs(actual-expected)<=2);
+            }
+        }
+    }
+
+    @Test public void linearAccumulatorRejectsInvalidInput() {
+        try {
+            JpegSuperResolution.accumulateLinearChannel(0,256,1);
+            throw new AssertionError("Invalid sRGB values should be rejected");
+        } catch(IllegalArgumentException expected) {
+            assertTrue(expected.getMessage().contains("accumulator"));
+        }
+        try {
+            JpegSuperResolution.encodeLinearChannel(100,-1);
+            throw new AssertionError("Invalid accumulator weights should be rejected");
+        } catch(IllegalArgumentException expected) {
+            assertTrue(expected.getMessage().contains("weight"));
+        }
+    }
+
     @Test public void fixedPointLinearBlendKeepsLinearLightMidpoint() {
         int blended=JpegSuperResolution.weightedAverage(0xff000000,0xffffffff,16,32);
         int red=(blended>>>16)&255;
