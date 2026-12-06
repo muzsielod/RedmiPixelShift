@@ -223,6 +223,21 @@ public class JpegSuperResolutionTest {
         }
     }
 
+    @Test public void reciprocalLinearAverageMatchesExactDivision() {
+        for(int weight=1;weight<=255;weight++) {
+            int maxSum=65535*weight;
+            int step=Math.max(1,maxSum/8192);
+            for(int sum=0;sum<=maxSum;sum+=step) {
+                int expected=(sum+weight/2)/weight;
+                int actual=JpegSuperResolution.weightedLinearAverage(sum,weight);
+                assertTrue("Q24 reciprocal average must stay within one linear code value",
+                        Math.abs(actual-expected)<=1);
+            }
+            int expectedMax=(maxSum+weight/2)/weight;
+            assertTrue(Math.abs(JpegSuperResolution.weightedLinearAverage(maxSum,weight)-expectedMax)<=1);
+        }
+    }
+
     @Test public void linearAccumulatorRejectsInvalidInput() {
         try {
             JpegSuperResolution.accumulateLinearChannel(0,256,1);
