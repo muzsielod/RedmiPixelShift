@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.ClipData;
 import android.database.Cursor;
 import android.provider.OpenableColumns;
+import android.provider.DocumentsContract;
 import android.net.Uri;
 import android.graphics.Color;
 import android.graphics.Bitmap;
@@ -66,10 +67,6 @@ public final class MainActivity extends Activity {
         buildUi();
         String savedFolder = getPreferences(MODE_PRIVATE).getString("dng_folder_uri", null);
         if (savedFolder != null) dngFolderUri = Uri.parse(savedFolder);
-        String captureFolder = getIntent().getStringExtra("capture_folder_uri");
-        if (captureFolder != null && !captureFolder.isEmpty()) {
-            DiagnosticsStore.readReport(this);
-        }
         captureStatus.setText(dngFolderUri == null ? "DNG folder: not selected" : "DNG folder: selected");
         String savedDiagnostics = DiagnosticsStore.readReport(this);
         if (savedDiagnostics.isEmpty()) {
@@ -153,7 +150,7 @@ public final class MainActivity extends Activity {
         root.addView(captureJpegEight, new LinearLayout.LayoutParams(-1, dp(48)));
 
         Button fuseFrames = new Button(this);
-        fuseFrames.setText("Create fused image from selected DNGs");
+        fuseFrames.setText("Fuse selected DNG files (2–8)");
         fuseFrames.setOnClickListener(v -> {
             fusionSelection = true;
             chooseDngFiles();
@@ -225,11 +222,13 @@ public final class MainActivity extends Activity {
                 report.append("\n\nPREVIOUS APP CRASH (captured automatically)\n").append(previousCrash);
             }
             latestReport = report.toString();
+            DiagnosticsStore.saveReport(this, latestReport);
             reportView.setText(latestReport);
             captureStatus.setText("Camera analyzer completed.");
         } catch (Exception e) {
             String failure = "CAMERA ANALYZER FAILED\n\n" + e.getClass().getSimpleName() + ": " + e.getMessage();
             latestReport = (latestReport == null || latestReport.isEmpty()) ? failure : latestReport + "\n\n" + failure;
+            DiagnosticsStore.saveReport(this, latestReport);
             reportView.setText(latestReport);
             captureStatus.setText("Camera analyzer failed.");
         }
