@@ -51,13 +51,15 @@ final class JpegSuperResolution {
             if (width < 256 || height < 256) throw new IOException("JPEG frames are too small for reliable registration.");
             long sourcePixels=(long)width*height;
             long outputPixels=(long)width*2L*(long)height*2L;
-            // Budget for output ARGB + coverage map, reference gray, one decoded moving
-            // bitmap + its gray plane, temporary rows and allocator headroom.
-            long required=outputPixels*5L + sourcePixels*10L + 16L*1024L*1024L;
+            // Peak live allocations are approximately:
+            // output ARGB_8888 (4 B/pixel) + coverage map (1 B/pixel),
+            // one source ARGB_8888 bitmap + its grayscale plane (5 B/source pixel),
+            // plus fixed row buffers and allocator headroom.
+            long required=outputPixels*5L + sourcePixels*5L + 16L*1024L*1024L;
             Runtime runtime=Runtime.getRuntime();
             long available=runtime.maxMemory()-runtime.totalMemory()+runtime.freeMemory();
             if (required > available*0.82) {
-                throw new IOException("Not enough available app memory for a 2x ("+(width*2)+"×"+(height*2)+") output. Close other apps and retry, or use fewer/lower-resolution source images.");
+                throw new IOException("The app heap is too small for a 2× ("+(width*2)+"×"+(height*2)+") output. This build requests Android large-heap mode; restart the app and retry. If it still fails, we need a lower-memory tiled output pipeline.");
             }
             referenceGray=toGray(reference);
             double referenceSharpness=laplacianVariance(referenceGray,width,height);
