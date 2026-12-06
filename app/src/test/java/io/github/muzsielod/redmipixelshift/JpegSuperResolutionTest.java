@@ -147,6 +147,34 @@ public class JpegSuperResolutionTest {
                 JpegSuperResolution.edgeAwareSampleWeight(16,100,400));
     }
 
+    @Test public void circularRowBufferWrapsWithoutReusingAnActiveSlot() {
+        int capacity=4;
+        boolean[] seen=new boolean[capacity];
+        for(int i=0;i<capacity;i++) {
+            int slot=JpegSuperResolution.ringBufferIndex(3,i,capacity);
+            assertTrue("Every active logical row must map to a distinct slot",!seen[slot]);
+            seen[slot]=true;
+        }
+        assertEquals(2,JpegSuperResolution.ringBufferIndex(3,3,capacity));
+    }
+
+    @Test public void circularRowBufferAppendDoesNotOverwriteLastActiveRow() {
+        int capacity=4;
+        int[][] rows={{10},{20},{30},{40}};
+        int head=0;
+        int bufferedCount=3;
+        // Flush the first logical row. The two remaining rows occupy slots 1 and 2.
+        head=JpegSuperResolution.ringBufferIndex(head,1,capacity);
+        bufferedCount--;
+        int lastActiveSlot=JpegSuperResolution.ringBufferIndex(head,bufferedCount-1,capacity);
+        int appendSlot=JpegSuperResolution.ringBufferIndex(head,bufferedCount,capacity);
+        assertTrue("Appending must use a free slot, not the last active row",
+                lastActiveSlot!=appendSlot);
+        int preserved=rows[lastActiveSlot][0];
+        rows[appendSlot][0]=99;
+        assertEquals("The buffered output row must remain intact",preserved,rows[lastActiveSlot][0]);
+    }
+
     @Test public void registrationRejectsFlatImagesWithNoVariance() {
         int width=512,height=512;
         byte[] flat=new byte[width*height];
