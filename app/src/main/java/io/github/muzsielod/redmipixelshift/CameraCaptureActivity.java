@@ -170,11 +170,11 @@ public final class CameraCaptureActivity extends Activity {
         controls.addView(shutterButton, shutterParams);
         shutterButton.setOnClickListener(v -> startCapture(frameCount));
 
-        Button folderButton = new Button(this);
-        styleButton(folderButton);
-        folderButton.setText("FOLDER");
-        folderButton.setOnClickListener(v -> chooseFolder());
-        controls.addView(folderButton, new LinearLayout.LayoutParams(0, dp(58), 1f));
+        Button galleryButton = new Button(this);
+        styleButton(galleryButton);
+        galleryButton.setText("GALLERY");
+        galleryButton.setOnClickListener(v -> openGallery());
+        controls.addView(galleryButton, new LinearLayout.LayoutParams(0, dp(58), 1f));
         panel.addView(controls);
 
         resultThumb = new ImageView(this);
@@ -207,6 +207,23 @@ public final class CameraCaptureActivity extends Activity {
     private Uri readSavedFolder() {
         String saved = getPreferences(MODE_PRIVATE).getString("capture_folder_uri", null);
         return saved == null ? null : Uri.parse(saved);
+    }
+
+    private void openGallery() {
+        String saved = getPreferences(MODE_PRIVATE).getString("last_output_uri", null);
+        if (saved == null) {
+            Toast.makeText(this, "Your reconstructed photos will appear here after the first capture.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Uri image = Uri.parse(saved);
+        Intent view = new Intent(Intent.ACTION_VIEW);
+        view.setDataAndType(image, "image/jpeg");
+        view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivity(Intent.createChooser(view, "Open latest reconstruction"));
+        } catch (android.content.ActivityNotFoundException e) {
+            Toast.makeText(this, "No gallery app is available to open this image.", Toast.LENGTH_LONG).show();
+        }
     }
 
     private void chooseFolder() {
@@ -572,14 +589,16 @@ public final class CameraCaptureActivity extends Activity {
                 : rotation == Surface.ROTATION_270 ? 270 : 0;
         int relative = (sensor - displayDegrees + 360) % 360;
         float centerX = viewWidth / 2f, centerY = viewHeight / 2f;
+        float bufferWidth = previewSize.getWidth();
+        float bufferHeight = previewSize.getHeight();
+        float rotatedWidth = (relative == 90 || relative == 270) ? bufferHeight : bufferWidth;
+        float rotatedHeight = (relative == 90 || relative == 270) ? bufferWidth : bufferHeight;
+        float scale = Math.max(viewWidth / rotatedWidth, viewHeight / rotatedHeight);
         Matrix matrix = new Matrix();
-        matrix.setTranslate(centerX - previewSize.getWidth() / 2f,
-                centerY - previewSize.getHeight() / 2f);
-        matrix.postRotate(relative, centerX, centerY);
-        RectF rotated = new RectF(0, 0, previewSize.getWidth(), previewSize.getHeight());
-        matrix.mapRect(rotated);
-        float scale = Math.max(viewWidth / rotated.width(), viewHeight / rotated.height());
-        matrix.postScale(scale, scale, centerX, centerY);
+        matrix.setTranslate(-bufferWidth / 2f, -bufferHeight / 2f);
+        matrix.postRotate(relative);
+        matrix.postScale(scale, scale);
+        matrix.postTranslate(centerX, centerY);
         preview.setTransform(matrix);
     }
 
