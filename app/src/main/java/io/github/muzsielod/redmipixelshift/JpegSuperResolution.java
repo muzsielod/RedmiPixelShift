@@ -154,7 +154,8 @@ final class JpegSuperResolution {
                                 " (reference="+String.format(java.util.Locale.US,"%.2f",referenceSharpness)+").");
                         continue;
                     }
-                    long registrationStarted=System.nanoTime();\n                    Estimate estimate=estimate(referenceGray,movingGray,width,height);
+                    long registrationStarted=System.nanoTime();
+                    Estimate estimate=estimate(referenceGray,movingGray,width,height);
                     if(estimate.score<MIN_CORRELATION || estimate.peakMargin<0.0015) {
                         lines.add("Frame "+(frame+1)+": skipped because registration confidence was insufficient (correlation="+
                                 String.format(java.util.Locale.US,"%.3f",estimate.score)+", distinct-peak margin="+
@@ -162,9 +163,10 @@ final class JpegSuperResolution {
                         continue;
                     }
                     Warp warp=estimateLocalWarp(referenceGray,movingGray,width,height,estimate);
-                    int phaseX=halfPixelPhase(estimate.dx);
-                    int phaseY=halfPixelPhase(estimate.dy);
-                    phaseBins[phaseY*2+phaseX]=true;
+                    for(int gy=0;gy<3;gy++) for(int gx=0;gx<3;gx++)
+                        phaseBins[halfPixelPhase(warp.dy[gy][gx])*2+
+                                halfPixelPhase(warp.dx[gy][gx])]=true;
+                    long registrationMs=(System.nanoTime()-registrationStarted)/1_000_000L;
                     for(int gy=0;gy<3;gy++) for(int gx=0;gx<3;gx++) {
                         minX=Math.min(minX,warp.dx[gy][gx]); maxX=Math.max(maxX,warp.dx[gy][gx]);
                         minY=Math.min(minY,warp.dy[gy][gx]); maxY=Math.max(maxY,warp.dy[gy][gx]);
@@ -172,14 +174,17 @@ final class JpegSuperResolution {
                     int frameWeight=(int)Math.max(6,Math.min(16,Math.round(16.0*Math.sqrt(
                             movingSharpness/Math.max(1.0,referenceSharpness)))));
                     int[] frameRejectedSamples={0};
+                    long fusionStarted=System.nanoTime();
                     addSamples(output,counts,frameCoverage,moving,referenceGray,movingGray,warp,sourceRow,
                             rejectedSamples,frameRejectedSamples,frameWeight,frame+1);
+                    long fusionMs=(System.nanoTime()-fusionStarted)/1_000_000L;
                     fused++;
                     lines.add("Frame "+(frame+1)+": fusion weight="+frameWeight+"/16; global "+String.format(java.util.Locale.US,"%+.2f, %+.2f",estimate.dx,estimate.dy)+
                             " px; local 3×3 warp; correlation="+String.format(java.util.Locale.US,"%.3f",estimate.score)+
                             "; peak margin="+String.format(java.util.Locale.US,"%.4f",estimate.peakMargin)+
                             "; sharpness="+String.format(java.util.Locale.US,"%.2f",movingSharpness)+
-                            "; motion rejects="+frameRejectedSamples[0]+\n                            "; registration="+registrationMs+" ms; fusion="+fusionMs+" ms");
+                            "; motion rejects="+frameRejectedSamples[0]+
+                            "; registration="+registrationMs+" ms; fusion="+fusionMs+" ms");
                 } finally { moving.recycle(); }
             }
             if(fused<2)
