@@ -123,7 +123,7 @@ final class JpegSuperResolution {
             lines.add("JPEG MULTI-FRAME SUPER-RESOLUTION");
             lines.add("Output: "+outWidth+"×"+outHeight+" ("+String.format(java.util.Locale.US,"%.2f",outputPixels/1_000_000.0)+" MP)");
             lines.add("Input: "+uris.size()+" processed JPEG frames.");
-            lines.add("Method: confidence-checked 3×3 local displacement grid; sub-pixel bilinear splatting into a 2× grid with linear-light weighted fusion; unsampled locations use filtered reference enlargement.");
+            lines.add("Method: robust affine registration (translation, rotation, scale and shear) refined by bounded 3×3 local residuals; sub-pixel bilinear splatting and linear-light fusion.");
             lines.add("Reference frame: "+(referenceIndex+1)+"/"+uris.size()+" (automatically selected as the sharpest frame by Laplacian variance).");
             StringBuilder sharpnessSummary=new StringBuilder("Frame sharpness scan (Laplacian variance): ");
             for(int i=0;i<sharpnessByFrame.size();i++) {
@@ -291,21 +291,152 @@ final class JpegSuperResolution {
         return new Estimate(bestX+subX,bestY+subY,best,margin);
     }
 
+    /**
+     * Estimate a robust affine displacement field from nine local correlation
+     * patches. An affine field models translation, rotation, scale and shear;
+     * a small bounded residual retains modest lens/parallax variation without
+     * allowing a single moving object to bend the whole reconstruction.
+     */
     private static Warp estimateLocalWarp(byte[] reference,byte[] moving,int width,int height,Estimate global) {
         double[][] dx=new double[3][3],dy=new double[3][3];
+        double[] xs=new double[9],ys=new double[9],localDx=new double[9],localDy=new double[9];
+        boolean[] valid=new boolean[9];
         int[] centersX={width/4,width/2,width*3/4};
         int[] centersY={height/4,height/2,height*3/4};
         int baseX=(int)Math.round(global.dx),baseY=(int)Math.round(global.dy);
+        int n=0;
         for(int gy=0;gy<3;gy++) for(int gx=0;gx<3;gx++) {
-            Estimate local=estimateRegion(reference,moving,width,height,centersX[gx],centersY[gy],
-                    8,baseX,baseY,96);
-            if(local.score>=0.30 && local.peakMargin>=0.0010) {
-                dx[gy][gx]=local.dx; dy[gy][gx]=local.dy;
-            } else {
+            int cx=centersX[gx],cy=centersY[gy];
+            Estimate local=estimateRegion(reference,moving,width,height,cx,cy,10,
+                    baseX,baseY,96);
+            xs[n]=2.0*cx/(width-1.0)-1.0;
+            ys[n]=2.0*cy/(height-1.0)-1.0;
+            localDx[n]=local.dx; localDy[n]=local.dy;
+            valid[n]=local.score>=0.30 && local.peakMargin>=0.0010;
+            n++;
+        }
+        double[][] model=fitRobustAffine(xs,ys,localDx,localDy,valid);
+        n=0;
+        for(int gy=0;gy<3;gy++) for(int gx=0;gx<3;gx++) {
+            double nx=2.0*centersX[gx]/(width-1.0)-1.0;
+            double ny=2.0*centersY[gy]/(height-1.0)-1.0;
+            if(model==null) {
                 dx[gy][gx]=global.dx; dy[gy][gx]=global.dy;
+            } else {
+                double predictedX=model[0][0]+model[0][1]*nx+model[0][2]*ny;
+                double predictedY=model[1][0]+model[1][1]*nx+model[1][2]*ny;
+                double residualX=localDx[n]-predictedX;
+                double residualY=localDy[n]-predictedY;
+                // Keep only small, independently supported local deviations.
+                if(valid[n] && Math.hypot(residualX,residualY)<=2.0) {
+                    predictedX+=0.25*residualX;
+                    predictedY+=0.25*residualY;
+                }
+                dx[gy][gx]=predictedX; dy[gy][gx]=predictedY;
             }
+            n++;
         }
         return new Warp(dx,dy,width,height);
+    }
+
+    /**
+     * Deterministic three-point consensus fit. Nine patches are small enough
+     * that exhaustive triplets are cheap and avoid least-squares being pulled
+     * toward one bad patch (for example, a moving subject or occlusion).
+     * Returns [axis][constant,x,y], or null when fewer than four patches agree.
+     */
+    static double[][] fitRobustAffine(double[] x,double[] y,double[] dx,double[] dy,boolean[] valid) {
+        int count=x.length;
+        if(count<4 || y.length!=count || dx.length!=count || dy.length!=count || valid.length!=count)
+            return null;
+        int bestCount=0;
+        double bestError=Double.POSITIVE_INFINITY;
+        boolean[] bestInliers=null;
+        for(int a=0;a<count-2;a++) if(valid[a])
+            for(int b=a+1;b<count-1;b++) if(valid[b])
+                for(int d=b+1;d<count;d++) if(valid[d]) {
+                    // Fit the candidate triplet directly; a separate helper avoids
+                    // constructing a sparse mask for arbitrary triplet indices.
+                    double[] mx=fitAffineTriplet(x,y,dx,a,b,d);
+                    double[] my=fitAffineTriplet(x,y,dy,a,b,d);
+                    if(mx==null || my==null) continue;
+                    boolean[] inliers=new boolean[count];
+                    int inlierCount=0;
+                    double error=0.0;
+                    for(int i=0;i<count;i++) if(valid[i]) {
+                        double ex=dx[i]-(mx[0]+mx[1]*x[i]+mx[2]*y[i]);
+                        double ey=dy[i]-(my[0]+my[1]*x[i]+my[2]*y[i]);
+                        double residual=Math.hypot(ex,ey);
+                        if(residual<=2.0) { inliers[i]=true; inlierCount++; error+=residual*residual; }
+                    }
+                    if(inlierCount>bestCount || (inlierCount==bestCount && error<bestError)) {
+                        bestCount=inlierCount; bestError=error; bestInliers=inliers;
+                    }
+                }
+        if(bestCount<4 || bestInliers==null) return null;
+        double[] modelX=fitAffineLeastSquares(x,y,dx,bestInliers);
+        double[] modelY=fitAffineLeastSquares(x,y,dy,bestInliers);
+        if(modelX==null || modelY==null) return null;
+        // One refinement pass removes any marginal patches after the consensus fit.
+        boolean[] refined=new boolean[count];
+        int refinedCount=0;
+        for(int i=0;i<count;i++) if(bestInliers[i]) {
+            double ex=dx[i]-(modelX[0]+modelX[1]*x[i]+modelX[2]*y[i]);
+            double ey=dy[i]-(modelY[0]+modelY[1]*x[i]+modelY[2]*y[i]);
+            if(Math.hypot(ex,ey)<=2.0) { refined[i]=true; refinedCount++; }
+        }
+        if(refinedCount>=4) {
+            double[] rx=fitAffineLeastSquares(x,y,dx,refined);
+            double[] ry=fitAffineLeastSquares(x,y,dy,refined);
+            if(rx!=null && ry!=null) { modelX=rx; modelY=ry; }
+        }
+        return new double[][]{modelX,modelY};
+    }
+
+    private static double[] fitAffineTriplet(double[] x,double[] y,double[] values,int a,int b,int c) {
+        double[][] matrix={{1,x[a],y[a],values[a]},{1,x[b],y[b],values[b]},{1,x[c],y[c],values[c]}};
+        for(int col=0;col<3;col++) {
+            int pivot=col;
+            for(int row=col+1;row<3;row++)
+                if(Math.abs(matrix[row][col])>Math.abs(matrix[pivot][col])) pivot=row;
+            if(Math.abs(matrix[pivot][col])<1e-9) return null;
+            double[] swap=matrix[col]; matrix[col]=matrix[pivot]; matrix[pivot]=swap;
+            double divisor=matrix[col][col];
+            for(int j=col;j<4;j++) matrix[col][j]/=divisor;
+            for(int row=0;row<3;row++) if(row!=col) {
+                double factor=matrix[row][col];
+                for(int j=col;j<4;j++) matrix[row][j]-=factor*matrix[col][j];
+            }
+        }
+        return new double[]{matrix[0][3],matrix[1][3],matrix[2][3]};
+    }
+
+    private static double[] fitAffineLeastSquares(double[] x,double[] y,double[] values,boolean[] use) {
+        double[][] a=new double[3][4];
+        int n=0;
+        for(int i=0;i<x.length;i++) if(use[i]) {
+            double[] v={1.0,x[i],y[i]};
+            for(int row=0;row<3;row++) {
+                for(int col=0;col<3;col++) a[row][col]+=v[row]*v[col];
+                a[row][3]+=v[row]*values[i];
+            }
+            n++;
+        }
+        if(n<4) return null;
+        for(int col=0;col<3;col++) {
+            int pivot=col;
+            for(int row=col+1;row<3;row++)
+                if(Math.abs(a[row][col])>Math.abs(a[pivot][col])) pivot=row;
+            if(Math.abs(a[pivot][col])<1e-9) return null;
+            double[] swap=a[col]; a[col]=a[pivot]; a[pivot]=swap;
+            double divisor=a[col][col];
+            for(int j=col;j<4;j++) a[col][j]/=divisor;
+            for(int row=0;row<3;row++) if(row!=col) {
+                double factor=a[row][col];
+                for(int j=col;j<4;j++) a[row][j]-=factor*a[col][j];
+            }
+        }
+        return new double[]{a[0][3],a[1][3],a[2][3]};
     }
 
     private static double correlate(byte[] a,byte[] b,int w,int h,int cx,int cy,int dx,int dy,int halfPatch) {
