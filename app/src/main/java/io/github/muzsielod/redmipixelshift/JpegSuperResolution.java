@@ -154,7 +154,7 @@ final class JpegSuperResolution {
                                 " (reference="+String.format(java.util.Locale.US,"%.2f",referenceSharpness)+").");
                         continue;
                     }
-                    Estimate estimate=estimate(referenceGray,movingGray,width,height);
+                    long registrationStarted=System.nanoTime();\n                    Estimate estimate=estimate(referenceGray,movingGray,width,height);
                     if(estimate.score<MIN_CORRELATION || estimate.peakMargin<0.0015) {
                         lines.add("Frame "+(frame+1)+": skipped because registration confidence was insufficient (correlation="+
                                 String.format(java.util.Locale.US,"%.3f",estimate.score)+", distinct-peak margin="+
@@ -179,7 +179,7 @@ final class JpegSuperResolution {
                             " px; local 3×3 warp; correlation="+String.format(java.util.Locale.US,"%.3f",estimate.score)+
                             "; peak margin="+String.format(java.util.Locale.US,"%.4f",estimate.peakMargin)+
                             "; sharpness="+String.format(java.util.Locale.US,"%.2f",movingSharpness)+
-                            "; motion rejects="+frameRejectedSamples[0]);
+                            "; motion rejects="+frameRejectedSamples[0]+\n                            "; registration="+registrationMs+" ms; fusion="+fusionMs+" ms");
                 } finally { moving.recycle(); }
             }
             if(fused<2)
