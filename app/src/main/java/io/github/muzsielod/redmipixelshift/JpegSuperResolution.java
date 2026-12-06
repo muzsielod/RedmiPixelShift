@@ -22,7 +22,8 @@ final class JpegSuperResolution {
     private static final int SEARCH_RADIUS = 16;
     private static final int PATCH_HALF = 128;
     private static final double MIN_CORRELATION = 0.25;
-    private static final int MOTION_REJECTION_THRESHOLD = 56;
+    private static final int MOTION_REJECTION_BASE = 28;
+    private static final int MOTION_REJECTION_EDGE_ALLOWANCE = 28;
     private static final float[] SRGB_TO_LINEAR = new float[256];
     private static final int[] LINEAR_TO_SRGB = new int[65536];
     static {
@@ -96,6 +97,8 @@ final class JpegSuperResolution {
             lines.add("Reference sharpness (Laplacian variance): "+String.format(java.util.Locale.US,"%.2f",referenceSharpness));
             int fused=1;
             int[] rejectedSamples={0};
+            boolean[] phaseBins=new boolean[4];
+            phaseBins[0]=true; // Reference frame defines the zero-offset phase.
             double minX=Double.POSITIVE_INFINITY,maxX=Double.NEGATIVE_INFINITY;
             double minY=Double.POSITIVE_INFINITY,maxY=Double.NEGATIVE_INFINITY;
             for(int frame=1;frame<uris.size();frame++) {
@@ -115,18 +118,23 @@ final class JpegSuperResolution {
                                 String.format(java.util.Locale.US,"%.3f",estimate.score)+", distinct-peak margin="+
                                 String.format(java.util.Locale.US,"%.4f",estimate.peakMargin)+"). Select a sharper, more stable sequence.");
                     Warp warp=estimateLocalWarp(referenceGray,movingGray,width,height,estimate);
+                    int phaseX=halfPixelPhase(estimate.dx);
+                    int phaseY=halfPixelPhase(estimate.dy);
+                    phaseBins[phaseY*2+phaseX]=true;
                     for(int gy=0;gy<3;gy++) for(int gx=0;gx<3;gx++) {
                         minX=Math.min(minX,warp.dx[gy][gx]); maxX=Math.max(maxX,warp.dx[gy][gx]);
                         minY=Math.min(minY,warp.dy[gy][gx]); maxY=Math.max(maxY,warp.dy[gy][gx]);
                     }
                     int frameWeight=(int)Math.max(6,Math.min(16,Math.round(16.0*Math.sqrt(
                             movingSharpness/Math.max(1.0,referenceSharpness)))));
-                    addSamples(output,counts,moving,referenceGray,warp,sourceRow,rejectedSamples,frameWeight);
+                    int[] frameRejectedSamples={0};
+                    addSamples(output,counts,moving,referenceGray,warp,sourceRow,rejectedSamples,frameRejectedSamples,frameWeight);
                     fused++;
                     lines.add("Frame "+(frame+1)+": fusion weight="+frameWeight+"/16; global "+String.format(java.util.Locale.US,"%+.2f, %+.2f",estimate.dx,estimate.dy)+
                             " px; local 3×3 warp; correlation="+String.format(java.util.Locale.US,"%.3f",estimate.score)+
                             "; peak margin="+String.format(java.util.Locale.US,"%.4f",estimate.peakMargin)+
-                            "; sharpness="+String.format(java.util.Locale.US,"%.2f",movingSharpness));
+                            "; sharpness="+String.format(java.util.Locale.US,"%.2f",movingSharpness)+
+                            "; motion rejects="+frameRejectedSamples[0]);
                 } finally { moving.recycle(); }
             }
             double phaseX=maxX-minX, phaseY=maxY-minY;
@@ -135,6 +143,10 @@ final class JpegSuperResolution {
             long sampled=0,multiple=0;
             for(byte count:counts) { int n=count&255; if(n>2)sampled++; if(n>17)multiple++; }
             lines.add("Frames combined: "+fused+"/"+uris.size()+".");
+            int phaseCount=0;
+            for(boolean covered:phaseBins) if(covered) phaseCount++;
+            lines.add("Half-pixel sampling phase coverage: "+phaseCount+"/4 bins observed (2×2 phase grid).");
+            if(phaseCount<3) lines.add("Sampling warning: limited sub-pixel diversity; the 2× output may mainly be an enlarged image rather than resolved extra detail.");
             lines.add("Motion/inconsistency rejection: "+rejectedSamples[0]+" source samples skipped against the reference frame.");
             lines.add("Reconstruction coverage: "+String.format(java.util.Locale.US,"%.1f",100.0*sampled/outputPixels)+
                     "% of output pixels received weighted source samples; "+String.format(java.util.Locale.US,"%.1f",100.0*multiple/outputPixels)+
@@ -281,7 +293,8 @@ final class JpegSuperResolution {
      * This keeps the 50 MP working set within the existing heap budget.
      */
     private static void addSamples(Bitmap output,byte[] weights,Bitmap moving,
-            byte[] referenceGray,Warp warp,int[] sourceRow,int[] rejectedSamples,int frameWeight) {
+            byte[] referenceGray,Warp warp,int[] sourceRow,int[] rejectedSamples,
+            int[] frameRejectedSamples,int frameWeight) {
         int w=moving.getWidth(),h=moving.getHeight(),ow=output.getWidth(),oh=output.getHeight();
         double minDy=warp.minimumDy(),maxDy=warp.maximumDy();
         int maxRows=(int)Math.ceil(2.0*(maxDy-minDy))+6;
@@ -307,8 +320,10 @@ final class JpegSuperResolution {
                 // The burst is exposure-locked. Large luminance disagreement is
                 // therefore more likely to be subject motion, occlusion, or a bad
                 // local warp than useful high-frequency information.
-                if (Math.abs(movingLuma-referenceLuma)>MOTION_REJECTION_THRESHOLD) {
+                int motionThreshold=adaptiveMotionThreshold(referenceGray,w,h,rx,ry);
+                if (Math.abs(movingLuma-referenceLuma)>motionThreshold) {
                     rejectedSamples[0]++;
+                    frameRejectedSamples[0]++;
                     continue;
                 }
                 double fx=2.0*rx, fy=2.0*ry;
@@ -324,6 +339,23 @@ final class JpegSuperResolution {
         }
     }
 
+
+    static int adaptiveMotionThreshold(byte[] gray,int width,int height,double x,double y) {
+        int cx=Math.max(1,Math.min(width-2,(int)Math.round(x)));
+        int cy=Math.max(1,Math.min(height-2,(int)Math.round(y)));
+        int left=gray[cy*width+cx-1]&255;
+        int right=gray[cy*width+cx+1]&255;
+        int top=gray[(cy-1)*width+cx]&255;
+        int bottom=gray[(cy+1)*width+cx]&255;
+        int gradient=Math.abs(right-left)+Math.abs(bottom-top);
+        int edgeAllowance=Math.min(MOTION_REJECTION_EDGE_ALLOWANCE,(gradient*3)/8);
+        return MOTION_REJECTION_BASE+edgeAllowance;
+    }
+
+    private static int halfPixelPhase(double shift) {
+        double fraction=shift-Math.floor(shift);
+        return ((int)Math.round(fraction*2.0))&1;
+    }
 
     private static int sampleGray(byte[] gray,int width,int height,double x,double y) {
         int x0=(int)Math.floor(x),y0=(int)Math.floor(y);
