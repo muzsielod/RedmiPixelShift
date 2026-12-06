@@ -45,6 +45,7 @@ final class JpegBurstCapture {
     private final Activity activity;
     private final Uri folder;
     private final Listener listener;
+    private final Float requestedFocusDiopters;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService writer = Executors.newSingleThreadExecutor();
     private final Map<Long, TotalCaptureResult> results = new HashMap<>();
@@ -67,7 +68,12 @@ final class JpegBurstCapture {
     private long token;
 
     JpegBurstCapture(Activity activity, Uri folder, Listener listener) {
+        this(activity, folder, listener, null);
+    }
+
+    JpegBurstCapture(Activity activity, Uri folder, Listener listener, Float focusDiopters) {
         this.activity = activity; this.folder = folder; this.listener = listener;
+        this.requestedFocusDiopters = focusDiopters;
     }
 
     void start(int count) {
@@ -216,7 +222,8 @@ final class JpegBurstCapture {
                     && Boolean.TRUE.equals(characteristics.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE))) {
                 request.set(CaptureRequest.CONTROL_AE_LOCK,true);
             }
-            Float focus=metering.get(android.hardware.camera2.CaptureResult.LENS_FOCUS_DISTANCE);
+            Float focus=requestedFocusDiopters != null ? requestedFocusDiopters
+                    : metering.get(android.hardware.camera2.CaptureResult.LENS_FOCUS_DISTANCE);
             if (focus!=null && supports(CaptureRequest.LENS_FOCUS_DISTANCE)) {
                 request.set(CaptureRequest.CONTROL_AF_MODE,CaptureRequest.CONTROL_AF_MODE_OFF);
                 request.set(CaptureRequest.LENS_FOCUS_DISTANCE,focus);
