@@ -123,7 +123,7 @@ final class JpegSuperResolution {
             lines.add("JPEG MULTI-FRAME SUPER-RESOLUTION");
             lines.add("Output: "+outWidth+"×"+outHeight+" ("+String.format(java.util.Locale.US,"%.2f",outputPixels/1_000_000.0)+" MP)");
             lines.add("Input: "+uris.size()+" processed JPEG frames.");
-            lines.add("Method: robust affine registration (translation, rotation, scale and shear) refined by bounded 3×3 local residuals; sub-pixel bilinear splatting and linear-light fusion.");
+            lines.add("Method: robust affine registration with bounded local residuals; sub-pixel bilinear splatting; edge-aware linear-light fusion with circular output-row buffering.");
             lines.add("Reference frame: "+(referenceIndex+1)+"/"+uris.size()+" (automatically selected as the sharpest frame by Laplacian variance).");
             StringBuilder sharpnessSummary=new StringBuilder("Frame sharpness scan (Laplacian variance): ");
             for(int i=0;i<sharpnessByFrame.size();i++) {
@@ -502,25 +502,27 @@ final class JpegSuperResolution {
         double minDy=warp.minimumDy(),maxDy=warp.maximumDy();
         int maxRows=(int)Math.ceil(2.0*(maxDy-minDy))+6;
         int[][] outputRows=new int[Math.max(6,maxRows)][ow];
-        // A rolling cache keeps overlapping destination rows in memory across
-        // adjacent source rows. The previous implementation fetched and wrote
-        // the same output rows repeatedly (typically 3–6 times per source row).
-        int firstBufferedY=-1,bufferedCount=0;
+        // Circular storage prevents array-slot aliasing when completed rows are flushed.
+        int firstBufferedY=-1,bufferedCount=0,head=0;
         for(int y=0;y<h;y++) {
             // Include both rows touched by bilinear splatting, plus a safety row.
             int minOy=Math.max(0,(int)Math.floor(2.0*(y-maxDy))-1);
             int maxOy=Math.min(oh-1,(int)Math.floor(2.0*(y-minDy))+2);
             if(maxOy<minOy)continue;
             if(firstBufferedY<0) firstBufferedY=minOy;
-            int flushCount=Math.max(0,Math.min(bufferedCount,minOy-firstBufferedY));
-            for(int k=0;k<flushCount;k++)
-                output.setPixels(outputRows[k],0,ow,0,firstBufferedY+k,ow,1);
-            for(int k=0;k<bufferedCount-flushCount;k++)
-                outputRows[k]=outputRows[k+flushCount];
+
+            int rowsBeforeCurrent=Math.max(0,minOy-firstBufferedY);
+            int flushCount=Math.min(bufferedCount,rowsBeforeCurrent);
+            for(int k=0;k<flushCount;k++) {
+                int slot=ringBufferIndex(head,k,outputRows.length);
+                output.setPixels(outputRows[slot],0,ow,0,firstBufferedY+k,ow,1);
+            }
+            head=ringBufferIndex(head,flushCount,outputRows.length);
             firstBufferedY+=flushCount;
             bufferedCount-=flushCount;
-            // The mapping is monotonic in source y; adjacent ranges overlap.
-            // Keep a defensive gap path for unusually large local displacement.
+
+            // Skip a gap only when the current displacement envelope has advanced
+            // beyond every buffered row. The mapping remains monotonic in source y.
             if(firstBufferedY<minOy) {
                 firstBufferedY=minOy;
                 bufferedCount=0;
@@ -528,12 +530,12 @@ final class JpegSuperResolution {
             while(firstBufferedY+bufferedCount<=maxOy) {
                 if(bufferedCount>=outputRows.length)
                     throw new IllegalStateException("Local motion field exceeded its row buffer.");
-                output.getPixels(outputRows[bufferedCount],0,ow,0,
+                int slot=ringBufferIndex(head,bufferedCount,outputRows.length);
+                output.getPixels(outputRows[slot],0,ow,0,
                         firstBufferedY+bufferedCount,ow,1);
                 bufferedCount++;
             }
-            if(bufferedCount>outputRows.length)
-                throw new IllegalStateException("Local motion field exceeded its row buffer.");
+
             moving.getPixels(sourceRow,0,w,0,y,w,1);
             for(int x=0;x<w;x++) {
                 double rx=x-warp.dxAt(x,y);
@@ -579,16 +581,28 @@ final class JpegSuperResolution {
                 double fx=2.0*rx, fy=2.0*ry;
                 int x0=(int)Math.floor(fx),y0=(int)Math.floor(fy);
                 double tx=fx-x0,ty=fy-y0;
-                splat(outputRows,weights,frameCoverage,ow,oh,firstBufferedY,x0,y0,pixel,(1.0-tx)*(1.0-ty),sampleFrameWeight,frameId);
-                splat(outputRows,weights,frameCoverage,ow,oh,firstBufferedY,x0+1,y0,pixel,tx*(1.0-ty),sampleFrameWeight,frameId);
-                splat(outputRows,weights,frameCoverage,ow,oh,firstBufferedY,x0,y0+1,pixel,(1.0-tx)*ty,sampleFrameWeight,frameId);
-                splat(outputRows,weights,frameCoverage,ow,oh,firstBufferedY,x0+1,y0+1,pixel,tx*ty,sampleFrameWeight,frameId);
+                splat(outputRows,weights,frameCoverage,ow,oh,firstBufferedY,head,
+                        x0,y0,pixel,(1.0-tx)*(1.0-ty),sampleFrameWeight,frameId);
+                splat(outputRows,weights,frameCoverage,ow,oh,firstBufferedY,head,
+                        x0+1,y0,pixel,tx*(1.0-ty),sampleFrameWeight,frameId);
+                splat(outputRows,weights,frameCoverage,ow,oh,firstBufferedY,head,
+                        x0,y0+1,pixel,(1.0-tx)*ty,sampleFrameWeight,frameId);
+                splat(outputRows,weights,frameCoverage,ow,oh,firstBufferedY,head,
+                        x0+1,y0+1,pixel,tx*ty,sampleFrameWeight,frameId);
             }
         }
-        for(int k=0;k<bufferedCount;k++)
-            output.setPixels(outputRows[k],0,ow,0,firstBufferedY+k,ow,1);
+        for(int k=0;k<bufferedCount;k++) {
+            int slot=ringBufferIndex(head,k,outputRows.length);
+            output.setPixels(outputRows[slot],0,ow,0,firstBufferedY+k,ow,1);
+        }
     }
 
+    /** Maps a logical buffered-row offset to a physical circular-buffer slot. */
+    static int ringBufferIndex(int head,int offset,int capacity) {
+        if(capacity<=0 || head<0 || head>=capacity || offset<0)
+            throw new IllegalArgumentException("Invalid circular row-buffer index.");
+        return (head+offset)%capacity;
+    }
 
     /** Returns zero for a severe edge mismatch, otherwise a bounded confidence weight. */
     static int edgeAwareSampleWeight(int frameWeight,int gradientMagnitude,int gradientMismatch) {
@@ -626,7 +640,7 @@ final class JpegSuperResolution {
     }
 
     private static void splat(int[][] outputRows,byte[] weights,byte[] frameCoverage,
-            int width,int height,int firstOutputY,int x,int y,int sample,double fraction,
+            int width,int height,int firstOutputY,int rowHead,int x,int y,int sample,double fraction,
             int frameWeight,int frameId) {
         if(fraction<=0.0001 || x<0 || x>=width || y<firstOutputY ||
                 y>=height || y>=firstOutputY+outputRows.length) return;
@@ -642,7 +656,7 @@ final class JpegSuperResolution {
         }
         int oldWeight=weights[index]&255;
         int total=oldWeight+sampleWeight;
-        int rowIndex=y-firstOutputY;
+        int rowIndex=ringBufferIndex(rowHead,y-firstOutputY,outputRows.length);
         int oldPixel=outputRows[rowIndex][x];
         if(oldWeight==0) {
             outputRows[rowIndex][x]=sample;
