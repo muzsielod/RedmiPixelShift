@@ -154,6 +154,7 @@ final class JpegSuperResolution {
                                 " (reference="+String.format(java.util.Locale.US,"%.2f",referenceSharpness)+").");
                         continue;
                     }
+                    long registrationStarted=System.nanoTime();
                     Estimate estimate=estimate(referenceGray,movingGray,width,height);
                     if(estimate.score<MIN_CORRELATION || estimate.peakMargin<0.0015) {
                         lines.add("Frame "+(frame+1)+": skipped because registration confidence was insufficient (correlation="+
@@ -162,9 +163,10 @@ final class JpegSuperResolution {
                         continue;
                     }
                     Warp warp=estimateLocalWarp(referenceGray,movingGray,width,height,estimate);
-                    int phaseX=halfPixelPhase(estimate.dx);
-                    int phaseY=halfPixelPhase(estimate.dy);
-                    phaseBins[phaseY*2+phaseX]=true;
+                    for(int gy=0;gy<3;gy++) for(int gx=0;gx<3;gx++)
+                        phaseBins[halfPixelPhase(warp.dy[gy][gx])*2+
+                                halfPixelPhase(warp.dx[gy][gx])]=true;
+                    long registrationMs=(System.nanoTime()-registrationStarted)/1_000_000L;
                     for(int gy=0;gy<3;gy++) for(int gx=0;gx<3;gx++) {
                         minX=Math.min(minX,warp.dx[gy][gx]); maxX=Math.max(maxX,warp.dx[gy][gx]);
                         minY=Math.min(minY,warp.dy[gy][gx]); maxY=Math.max(maxY,warp.dy[gy][gx]);
@@ -172,14 +174,17 @@ final class JpegSuperResolution {
                     int frameWeight=(int)Math.max(6,Math.min(16,Math.round(16.0*Math.sqrt(
                             movingSharpness/Math.max(1.0,referenceSharpness)))));
                     int[] frameRejectedSamples={0};
+                    long fusionStarted=System.nanoTime();
                     addSamples(output,counts,frameCoverage,moving,referenceGray,movingGray,warp,sourceRow,
                             rejectedSamples,frameRejectedSamples,frameWeight,frame+1);
+                    long fusionMs=(System.nanoTime()-fusionStarted)/1_000_000L;
                     fused++;
                     lines.add("Frame "+(frame+1)+": fusion weight="+frameWeight+"/16; global "+String.format(java.util.Locale.US,"%+.2f, %+.2f",estimate.dx,estimate.dy)+
                             " px; local 3×3 warp; correlation="+String.format(java.util.Locale.US,"%.3f",estimate.score)+
                             "; peak margin="+String.format(java.util.Locale.US,"%.4f",estimate.peakMargin)+
                             "; sharpness="+String.format(java.util.Locale.US,"%.2f",movingSharpness)+
-                            "; motion rejects="+frameRejectedSamples[0]);
+                            "; motion rejects="+frameRejectedSamples[0]+
+                            "; registration="+registrationMs+" ms; fusion="+fusionMs+" ms");
                 } finally { moving.recycle(); }
             }
             if(fused<2)
@@ -497,16 +502,38 @@ final class JpegSuperResolution {
         double minDy=warp.minimumDy(),maxDy=warp.maximumDy();
         int maxRows=(int)Math.ceil(2.0*(maxDy-minDy))+6;
         int[][] outputRows=new int[Math.max(6,maxRows)][ow];
+        // A rolling cache keeps overlapping destination rows in memory across
+        // adjacent source rows. The previous implementation fetched and wrote
+        // the same output rows repeatedly (typically 3–6 times per source row).
+        int firstBufferedY=-1,bufferedCount=0;
         for(int y=0;y<h;y++) {
             // Include both rows touched by bilinear splatting, plus a safety row.
             int minOy=Math.max(0,(int)Math.floor(2.0*(y-maxDy))-1);
             int maxOy=Math.min(oh-1,(int)Math.floor(2.0*(y-minDy))+2);
             if(maxOy<minOy)continue;
-            int rowCount=maxOy-minOy+1;
-            if(rowCount>outputRows.length)
+            if(firstBufferedY<0) firstBufferedY=minOy;
+            int flushCount=Math.max(0,Math.min(bufferedCount,minOy-firstBufferedY));
+            for(int k=0;k<flushCount;k++)
+                output.setPixels(outputRows[k],0,ow,0,firstBufferedY+k,ow,1);
+            for(int k=0;k<bufferedCount-flushCount;k++)
+                outputRows[k]=outputRows[k+flushCount];
+            firstBufferedY+=flushCount;
+            bufferedCount-=flushCount;
+            // The mapping is monotonic in source y; adjacent ranges overlap.
+            // Keep a defensive gap path for unusually large local displacement.
+            if(firstBufferedY<minOy) {
+                firstBufferedY=minOy;
+                bufferedCount=0;
+            }
+            while(firstBufferedY+bufferedCount<=maxOy) {
+                if(bufferedCount>=outputRows.length)
+                    throw new IllegalStateException("Local motion field exceeded its row buffer.");
+                output.getPixels(outputRows[bufferedCount],0,ow,0,
+                        firstBufferedY+bufferedCount,ow,1);
+                bufferedCount++;
+            }
+            if(bufferedCount>outputRows.length)
                 throw new IllegalStateException("Local motion field exceeded its row buffer.");
-            for(int k=0;k<rowCount;k++)
-                output.getPixels(outputRows[k],0,ow,0,minOy+k,ow,1);
             moving.getPixels(sourceRow,0,w,0,y,w,1);
             for(int x=0;x<w;x++) {
                 double rx=x-warp.dxAt(x,y);
@@ -552,14 +579,14 @@ final class JpegSuperResolution {
                 double fx=2.0*rx, fy=2.0*ry;
                 int x0=(int)Math.floor(fx),y0=(int)Math.floor(fy);
                 double tx=fx-x0,ty=fy-y0;
-                splat(outputRows,weights,frameCoverage,ow,oh,minOy,x0,y0,pixel,(1.0-tx)*(1.0-ty),sampleFrameWeight,frameId);
-                splat(outputRows,weights,frameCoverage,ow,oh,minOy,x0+1,y0,pixel,tx*(1.0-ty),sampleFrameWeight,frameId);
-                splat(outputRows,weights,frameCoverage,ow,oh,minOy,x0,y0+1,pixel,(1.0-tx)*ty,sampleFrameWeight,frameId);
-                splat(outputRows,weights,frameCoverage,ow,oh,minOy,x0+1,y0+1,pixel,tx*ty,sampleFrameWeight,frameId);
+                splat(outputRows,weights,frameCoverage,ow,oh,firstBufferedY,x0,y0,pixel,(1.0-tx)*(1.0-ty),sampleFrameWeight,frameId);
+                splat(outputRows,weights,frameCoverage,ow,oh,firstBufferedY,x0+1,y0,pixel,tx*(1.0-ty),sampleFrameWeight,frameId);
+                splat(outputRows,weights,frameCoverage,ow,oh,firstBufferedY,x0,y0+1,pixel,(1.0-tx)*ty,sampleFrameWeight,frameId);
+                splat(outputRows,weights,frameCoverage,ow,oh,firstBufferedY,x0+1,y0+1,pixel,tx*ty,sampleFrameWeight,frameId);
             }
-            for(int k=0;k<rowCount;k++)
-                output.setPixels(outputRows[k],0,ow,0,minOy+k,ow,1);
         }
+        for(int k=0;k<bufferedCount;k++)
+            output.setPixels(outputRows[k],0,ow,0,firstBufferedY+k,ow,1);
     }
 
 
