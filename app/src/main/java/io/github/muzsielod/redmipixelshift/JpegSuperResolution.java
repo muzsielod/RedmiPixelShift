@@ -633,7 +633,7 @@ final class JpegSuperResolution {
         int base=rowY*width;
         for(int x=0;x<width;x++) {
             int weight=weights[base+x]&255;
-            if(weight==0) continue;
+            if(weight==0) throw new IllegalStateException("Output pixel lost its fallback weight.");
             int red=encodeLinearChannel(redRow[x],weight);
             int green=encodeLinearChannel(greenRow[x],weight);
             int blue=encodeLinearChannel(blueRow[x],weight);
