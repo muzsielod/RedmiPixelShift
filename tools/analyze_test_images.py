@@ -130,7 +130,7 @@ if fused and sources:
     review.mkdir(parents=True, exist_ok=True)
 
     def version_number(item):
-        match = re.search(r"\\((\\d+)\\)$", item[0].stem)
+        match = re.search(r"\((\d+)\)$", item[0].stem)
         return int(match.group(1)) if match else 0
 
     latest_path, latest_image = max(fused, key=version_number)
