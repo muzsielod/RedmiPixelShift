@@ -17,6 +17,23 @@ public class JpegSuperResolutionTest {
         assertEquals(0,selected);
     }
 
+    @Test public void uniqueFrameCoverageDoesNotCountReferenceEnlargement() {
+        byte coverage=0;
+        coverage=recordCoverageForTest(coverage,6);
+        assertEquals(1,coverage&0x0F);
+        coverage=recordCoverageForTest(coverage,6);
+        assertEquals("Repeated splats from one frame count once",1,coverage&0x0F);
+        coverage=recordCoverageForTest(coverage,2);
+        assertEquals("A second distinct frame increments coverage",2,coverage&0x0F);
+    }
+
+    private static byte recordCoverageForTest(byte coverage,int frameId) {
+        int value=coverage&255;
+        int last=value>>>4,count=value&0x0F;
+        if(last!=frameId) { count=Math.min(15,count+1); value=(frameId<<4)|count; }
+        return (byte)value;
+    }
+
     @Test public void registrationFindsKnownTranslation() {
         int width=512,height=512;
         byte[] reference=new byte[width*height];

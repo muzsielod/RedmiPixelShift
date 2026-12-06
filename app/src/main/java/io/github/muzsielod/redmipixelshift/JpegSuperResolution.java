@@ -48,6 +48,7 @@ final class JpegSuperResolution {
         Bitmap output = null;
         byte[] referenceGray = null;
         byte[] counts = null;
+        byte[] frameCoverage = null;
         try {
             int width=-1, height=-1;
             List<Double> sharpnessByFrame=new ArrayList<>();
@@ -80,7 +81,9 @@ final class JpegSuperResolution {
             // output ARGB_8888 (4 B/pixel) + coverage map (1 B/pixel),
             // one source ARGB_8888 bitmap + its grayscale plane (5 B/source pixel),
             // plus fixed row buffers and allocator headroom.
-            long required=outputPixels*5L + sourcePixels*5L + 16L*1024L*1024L;
+            // Output ARGB (4 B), fusion weights (1 B), unique-frame coverage (1 B),
+            // source ARGB + grayscale (5 B/source pixel).
+            long required=outputPixels*6L + sourcePixels*5L + 16L*1024L*1024L;
             Runtime runtime=Runtime.getRuntime();
             long available=runtime.maxMemory()-runtime.totalMemory()+runtime.freeMemory();
             if (required > available*0.82) {
@@ -93,6 +96,7 @@ final class JpegSuperResolution {
                 Paint paint=new Paint(Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
                 canvas.drawBitmap(reference,null,new android.graphics.Rect(0,0,outWidth,outHeight),paint);
                 counts=new byte[(int)outputPixels];
+                frameCoverage=new byte[(int)outputPixels];
             } catch (OutOfMemoryError e) {
                 throw new IOException("The phone could not allocate the 50-megapixel output buffer. No output was saved.",e);
             }
@@ -102,11 +106,16 @@ final class JpegSuperResolution {
             // captured high-resolution measurement. Real samples quickly
             // dominate it during weighted splatting.
             java.util.Arrays.fill(counts,(byte)2);
+            int referenceFrameId=referenceIndex+1;
             for(int y=0;y<height;y++) {
                 reference.getPixels(sourceRow,0,width,0,y,width,1);
                 output.getPixels(outputRow,0,outWidth,0,y*2,outWidth,1);
                 // 16 fixed-point units represent one full captured sample.
-                for(int x=0;x<width;x++) counts[(y*2)*outWidth+x*2]=16;
+                for(int x=0;x<width;x++) {
+                    int index=(y*2)*outWidth+x*2;
+                    counts[index]=16;
+                    frameCoverage[index]=(byte)((referenceFrameId<<4)|1);
+                }
             }
             reference.recycle(); reference=null;
 
@@ -163,7 +172,8 @@ final class JpegSuperResolution {
                     int frameWeight=(int)Math.max(6,Math.min(16,Math.round(16.0*Math.sqrt(
                             movingSharpness/Math.max(1.0,referenceSharpness)))));
                     int[] frameRejectedSamples={0};
-                    addSamples(output,counts,moving,referenceGray,warp,sourceRow,rejectedSamples,frameRejectedSamples,frameWeight);
+                    addSamples(output,counts,frameCoverage,moving,referenceGray,warp,sourceRow,
+                            rejectedSamples,frameRejectedSamples,frameWeight,frame+1);
                     fused++;
                     lines.add("Frame "+(frame+1)+": fusion weight="+frameWeight+"/16; global "+String.format(java.util.Locale.US,"%+.2f, %+.2f",estimate.dx,estimate.dy)+
                             " px; local 3×3 warp; correlation="+String.format(java.util.Locale.US,"%.3f",estimate.score)+
@@ -178,7 +188,10 @@ final class JpegSuperResolution {
             lines.add("Observed translation span: X="+String.format(java.util.Locale.US,"%.2f",phaseX)+
                     " px, Y="+String.format(java.util.Locale.US,"%.2f",phaseY)+" px.");
             long sampled=0,multiple=0;
-            for(byte count:counts) { int n=count&255; if(n>2)sampled++; if(n>17)multiple++; }
+            for(int i=0;i<counts.length;i++) {
+                if((counts[i]&255)>2) sampled++;
+                if((frameCoverage[i]&0x0F)>1) multiple++;
+            }
             lines.add("Frames combined: "+fused+"/"+uris.size()+".");
             int phaseCount=0;
             for(boolean covered:phaseBins) if(covered) phaseCount++;
@@ -187,7 +200,7 @@ final class JpegSuperResolution {
             lines.add("Motion/inconsistency rejection: "+rejectedSamples[0]+" source samples skipped against the reference frame.");
             lines.add("Reconstruction coverage: "+String.format(java.util.Locale.US,"%.1f",100.0*sampled/outputPixels)+
                     "% of output pixels received weighted source samples; "+String.format(java.util.Locale.US,"%.1f",100.0*multiple/outputPixels)+
-                    "% received contributions from more than one frame. Remaining pixels rely on the reference enlargement.");
+                    "% received contributions from more than one actual captured frame (reference enlargement is not counted as a frame). Remaining pixels rely on the reference enlargement.");
             long elapsedMs=(System.nanoTime()-processingStarted)/1_000_000L;
             lines.add("Processing time: "+(elapsedMs/1000.0)+" seconds.");
             lines.add("Important: 2× dimensions do not guarantee 4× resolved detail. Actual gain depends on sub-pixel diversity, lens sharpness, motion and JPEG processing. Translation-only registration cannot correct rotation, parallax, rolling shutter or moving subjects.");
@@ -346,9 +359,9 @@ final class JpegSuperResolution {
      * The byte weight plane is fixed-point: 16 units represent one full sample.
      * This keeps the 50 MP working set within the existing heap budget.
      */
-    private static void addSamples(Bitmap output,byte[] weights,Bitmap moving,
+    private static void addSamples(Bitmap output,byte[] weights,byte[] frameCoverage,Bitmap moving,
             byte[] referenceGray,Warp warp,int[] sourceRow,int[] rejectedSamples,
-            int[] frameRejectedSamples,int frameWeight) {
+            int[] frameRejectedSamples,int frameWeight,int frameId) {
         int w=moving.getWidth(),h=moving.getHeight(),ow=output.getWidth(),oh=output.getHeight();
         double minDy=warp.minimumDy(),maxDy=warp.maximumDy();
         int maxRows=(int)Math.ceil(2.0*(maxDy-minDy))+6;
@@ -383,10 +396,10 @@ final class JpegSuperResolution {
                 double fx=2.0*rx, fy=2.0*ry;
                 int x0=(int)Math.floor(fx),y0=(int)Math.floor(fy);
                 double tx=fx-x0,ty=fy-y0;
-                splat(outputRows,weights,ow,oh,minOy,x0,y0,pixel,(1.0-tx)*(1.0-ty),frameWeight);
-                splat(outputRows,weights,ow,oh,minOy,x0+1,y0,pixel,tx*(1.0-ty),frameWeight);
-                splat(outputRows,weights,ow,oh,minOy,x0,y0+1,pixel,(1.0-tx)*ty,frameWeight);
-                splat(outputRows,weights,ow,oh,minOy,x0+1,y0+1,pixel,tx*ty,frameWeight);
+                splat(outputRows,weights,frameCoverage,ow,oh,minOy,x0,y0,pixel,(1.0-tx)*(1.0-ty),frameWeight,frameId);
+                splat(outputRows,weights,frameCoverage,ow,oh,minOy,x0+1,y0,pixel,tx*(1.0-ty),frameWeight,frameId);
+                splat(outputRows,weights,frameCoverage,ow,oh,minOy,x0,y0+1,pixel,(1.0-tx)*ty,frameWeight,frameId);
+                splat(outputRows,weights,frameCoverage,ow,oh,minOy,x0+1,y0+1,pixel,tx*ty,frameWeight,frameId);
             }
             for(int k=0;k<rowCount;k++)
                 output.setPixels(outputRows[k],0,ow,0,minOy+k,ow,1);
@@ -420,13 +433,21 @@ final class JpegSuperResolution {
         return (int)Math.round(top*(1-ty)+bottom*ty);
     }
 
-    private static void splat(int[][] outputRows,byte[] weights,int width,int height,
-            int firstOutputY,int x,int y,int sample,double fraction,int frameWeight) {
+    private static void splat(int[][] outputRows,byte[] weights,byte[] frameCoverage,
+            int width,int height,int firstOutputY,int x,int y,int sample,double fraction,
+            int frameWeight,int frameId) {
         if(fraction<=0.0001 || x<0 || x>=width || y<firstOutputY ||
                 y>=height || y>=firstOutputY+outputRows.length) return;
         int sampleWeight=(int)Math.round(fraction*frameWeight);
         if(sampleWeight<=0)return;
         int index=y*width+x;
+        int coverage=frameCoverage[index]&255;
+        int lastFrame=coverage>>>4;
+        int frameCount=coverage&0x0F;
+        if(lastFrame!=frameId) {
+            frameCount=Math.min(15,frameCount+1);
+            frameCoverage[index]=(byte)((frameId<<4)|frameCount);
+        }
         int oldWeight=weights[index]&255;
         int total=oldWeight+sampleWeight;
         int rowIndex=y-firstOutputY;
