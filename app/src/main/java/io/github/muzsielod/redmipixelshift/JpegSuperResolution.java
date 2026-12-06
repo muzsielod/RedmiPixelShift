@@ -622,9 +622,9 @@ final class JpegSuperResolution {
         for(int x=0;x<width;x++) {
             int pixel=encodedRow[x];
             int weight=weights[base+x]&255;
-            redRow[x]=accumulateLinearChannel(0,(pixel>>>16)&255,weight);
-            greenRow[x]=accumulateLinearChannel(0,(pixel>>>8)&255,weight);
-            blueRow[x]=accumulateLinearChannel(0,pixel&255,weight);
+            redRow[x]=SRGB_TO_LINEAR_Q16[(pixel>>>16)&255]*weight;
+            greenRow[x]=SRGB_TO_LINEAR_Q16[(pixel>>>8)&255]*weight;
+            blueRow[x]=SRGB_TO_LINEAR_Q16[pixel&255]*weight;
         }
     }
 
@@ -634,9 +634,9 @@ final class JpegSuperResolution {
         for(int x=0;x<width;x++) {
             int weight=weights[base+x]&255;
             if(weight==0) throw new IllegalStateException("Output pixel lost its fallback weight.");
-            int red=encodeLinearChannel(redRow[x],weight);
-            int green=encodeLinearChannel(greenRow[x],weight);
-            int blue=encodeLinearChannel(blueRow[x],weight);
+            int red=LINEAR_TO_SRGB[(redRow[x]+weight/2)/weight];
+            int green=LINEAR_TO_SRGB[(greenRow[x]+weight/2)/weight];
+            int blue=LINEAR_TO_SRGB[(blueRow[x]+weight/2)/weight];
             encodedRow[x]=0xff000000|(red<<16)|(green<<8)|blue;
         }
         output.setPixels(encodedRow,0,width,0,rowY,width,1);
