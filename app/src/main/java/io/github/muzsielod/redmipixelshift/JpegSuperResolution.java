@@ -119,9 +119,11 @@ final class JpegSuperResolution {
                         minX=Math.min(minX,warp.dx[gy][gx]); maxX=Math.max(maxX,warp.dx[gy][gx]);
                         minY=Math.min(minY,warp.dy[gy][gx]); maxY=Math.max(maxY,warp.dy[gy][gx]);
                     }
-                    addSamples(output,counts,moving,referenceGray,warp,sourceRow,rejectedSamples);
+                    int frameWeight=(int)Math.max(6,Math.min(16,Math.round(16.0*Math.sqrt(
+                            movingSharpness/Math.max(1.0,referenceSharpness)))));
+                    addSamples(output,counts,moving,referenceGray,warp,sourceRow,rejectedSamples,frameWeight);
                     fused++;
-                    lines.add("Frame "+(frame+1)+": global "+String.format(java.util.Locale.US,"%+.2f, %+.2f",estimate.dx,estimate.dy)+
+                    lines.add("Frame "+(frame+1)+": fusion weight="+frameWeight+"/16; global "+String.format(java.util.Locale.US,"%+.2f, %+.2f",estimate.dx,estimate.dy)+
                             " px; local 3×3 warp; correlation="+String.format(java.util.Locale.US,"%.3f",estimate.score)+
                             "; peak margin="+String.format(java.util.Locale.US,"%.4f",estimate.peakMargin)+
                             "; sharpness="+String.format(java.util.Locale.US,"%.2f",movingSharpness));
@@ -279,7 +281,7 @@ final class JpegSuperResolution {
      * This keeps the 50 MP working set within the existing heap budget.
      */
     private static void addSamples(Bitmap output,byte[] weights,Bitmap moving,
-            byte[] referenceGray,Warp warp,int[] sourceRow,int[] rejectedSamples) {
+            byte[] referenceGray,Warp warp,int[] sourceRow,int[] rejectedSamples,int frameWeight) {
         int w=moving.getWidth(),h=moving.getHeight(),ow=output.getWidth(),oh=output.getHeight();
         double minDy=warp.minimumDy(),maxDy=warp.maximumDy();
         int maxRows=(int)Math.ceil(2.0*(maxDy-minDy))+6;
@@ -312,10 +314,10 @@ final class JpegSuperResolution {
                 double fx=2.0*rx, fy=2.0*ry;
                 int x0=(int)Math.floor(fx),y0=(int)Math.floor(fy);
                 double tx=fx-x0,ty=fy-y0;
-                splat(outputRows,weights,ow,oh,minOy,x0,y0,pixel,(1.0-tx)*(1.0-ty));
-                splat(outputRows,weights,ow,oh,minOy,x0+1,y0,pixel,tx*(1.0-ty));
-                splat(outputRows,weights,ow,oh,minOy,x0,y0+1,pixel,(1.0-tx)*ty);
-                splat(outputRows,weights,ow,oh,minOy,x0+1,y0+1,pixel,tx*ty);
+                splat(outputRows,weights,ow,oh,minOy,x0,y0,pixel,(1.0-tx)*(1.0-ty),frameWeight);
+                splat(outputRows,weights,ow,oh,minOy,x0+1,y0,pixel,tx*(1.0-ty),frameWeight);
+                splat(outputRows,weights,ow,oh,minOy,x0,y0+1,pixel,(1.0-tx)*ty,frameWeight);
+                splat(outputRows,weights,ow,oh,minOy,x0+1,y0+1,pixel,tx*ty,frameWeight);
             }
             for(int k=0;k<rowCount;k++)
                 output.setPixels(outputRows[k],0,ow,0,minOy+k,ow,1);
@@ -333,10 +335,10 @@ final class JpegSuperResolution {
     }
 
     private static void splat(int[][] outputRows,byte[] weights,int width,int height,
-            int firstOutputY,int x,int y,int sample,double fraction) {
+            int firstOutputY,int x,int y,int sample,double fraction,int frameWeight) {
         if(fraction<=0.0001 || x<0 || x>=width || y<firstOutputY ||
                 y>=height || y>=firstOutputY+outputRows.length) return;
-        int sampleWeight=(int)Math.round(fraction*16.0);
+        int sampleWeight=(int)Math.round(fraction*frameWeight);
         if(sampleWeight<=0)return;
         int index=y*width+x;
         int oldWeight=weights[index]&255;
