@@ -163,9 +163,7 @@ public final class CameraCaptureActivity extends Activity {
                         Toast.LENGTH_SHORT).show();
                 return true;
             }
-            Intent diagnostics = new Intent(CameraCaptureActivity.this, MainActivity.class);
-            if (folder != null) diagnostics.putExtra("capture_folder_uri", folder.toString());
-            startActivity(diagnostics);
+            startActivity(new Intent(CameraCaptureActivity.this, MainActivity.class));
             return true;
         });
         countButton.setContentDescription("Frame count. Tap to switch between 4 and 8 frames. Long-press to open diagnostics.");
@@ -530,6 +528,9 @@ public final class CameraCaptureActivity extends Activity {
     }
 
     private void processCapturedFiles(List<String> names) {
+        DiagnosticsStore.saveCapture(this, folder, names,
+                "LATEST CAMERA JPEG BURST\nFrames captured: " + names.size()
+                        + "\nCapture folder: " + folder + "\n\nReconstruction report pending…\n");
         new Thread(() -> {
             Bitmap resultBitmap = null;
             try {
