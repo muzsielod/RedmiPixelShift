@@ -124,6 +124,7 @@ final class JpegSuperResolution {
             }
             lines.add(sharpnessSummary.toString());
             lines.add("Reference sharpness (Laplacian variance): "+String.format(java.util.Locale.US,"%.2f",referenceSharpness));
+            lines.add("Frame quality gate: frames below 50% of reference Laplacian variance are skipped to avoid blending visibly softer captures; this is a relative sharpness heuristic, not a standalone focus measurement.");
             int fused=1;
             int[] rejectedSamples={0};
             boolean[] phaseBins=new boolean[4];
@@ -138,10 +139,12 @@ final class JpegSuperResolution {
                         throw new IOException("All JPEGs must have identical dimensions.");
                     byte[] movingGray=toGray(moving);
                     double movingSharpness=laplacianVariance(movingGray,width,height);
-                    if(movingSharpness < referenceSharpness*0.35)
-                        throw new IOException("Frame "+(frame+1)+" rejected as severely blurred (sharpness "+
+                    if(movingSharpness < referenceSharpness*0.50) {
+                        lines.add("Frame "+(frame+1)+": skipped as significantly softer; sharpness="+
                                 String.format(java.util.Locale.US,"%.2f",movingSharpness)+
-                                " vs reference "+String.format(java.util.Locale.US,"%.2f",referenceSharpness)+"). Select a sharper frame.");
+                                " (reference="+String.format(java.util.Locale.US,"%.2f",referenceSharpness)+").");
+                        continue;
+                    }
                     Estimate estimate=estimate(referenceGray,movingGray,width,height);
                     if(estimate.score<MIN_CORRELATION || estimate.peakMargin<0.0015)
                         throw new IOException("Frame "+(frame+1)+" failed confident registration (correlation="+
@@ -167,6 +170,8 @@ final class JpegSuperResolution {
                             "; motion rejects="+frameRejectedSamples[0]);
                 } finally { moving.recycle(); }
             }
+            if(fused<2)
+                throw new IOException("Only the reference frame passed quality checks. Select a sharper, more consistent burst.");
             double phaseX=maxX-minX, phaseY=maxY-minY;
             lines.add("Observed translation span: X="+String.format(java.util.Locale.US,"%.2f",phaseX)+
                     " px, Y="+String.format(java.util.Locale.US,"%.2f",phaseY)+" px.");
