@@ -60,7 +60,8 @@ public final class CameraCaptureActivity extends Activity {
     private TextView status;
     private Button countButton;
     private Button shutterButton;
-    private ImageView resultThumb;
+    private ImageView galleryPreview;
+    private Button galleryButton;
     private CameraManager cameraManager;
     private HandlerThread cameraThread;
     private Handler cameraHandler;
@@ -171,20 +172,25 @@ public final class CameraCaptureActivity extends Activity {
         controls.addView(shutterButton, shutterParams);
         shutterButton.setOnClickListener(v -> startCapture(frameCount));
 
-        Button galleryButton = new Button(this);
+        FrameLayout gallerySlot = new FrameLayout(this);
+        LinearLayout.LayoutParams galleryParams = new LinearLayout.LayoutParams(0, dp(58), 1f);
+        gallerySlot.setLayoutParams(galleryParams);
+
+        galleryButton = new Button(this);
         styleButton(galleryButton);
         galleryButton.setText("GALLERY");
         galleryButton.setOnClickListener(v -> openGallery());
-        controls.addView(galleryButton, new LinearLayout.LayoutParams(0, dp(58), 1f));
-        panel.addView(controls);
+        gallerySlot.addView(galleryButton, new FrameLayout.LayoutParams(-1, -1));
 
-        resultThumb = new ImageView(this);
-        resultThumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        resultThumb.setVisibility(View.GONE);
-        LinearLayout.LayoutParams thumbParams = new LinearLayout.LayoutParams(dp(72), dp(54));
-        thumbParams.gravity = Gravity.CENTER_HORIZONTAL;
-        thumbParams.topMargin = dp(8);
-        panel.addView(resultThumb, thumbParams);
+        galleryPreview = new ImageView(this);
+        galleryPreview.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        galleryPreview.setBackground(roundBackground(0xff76634d, 0xff514638, dp(8)));
+        galleryPreview.setVisibility(View.GONE);
+        galleryPreview.setContentDescription("Latest merged photo. Tap to open gallery.");
+        galleryPreview.setOnClickListener(v -> openGallery());
+        gallerySlot.addView(galleryPreview, new FrameLayout.LayoutParams(-1, -1));
+        controls.addView(gallerySlot);
+        panel.addView(controls);
         root.addView(panel, new LinearLayout.LayoutParams(-1, -2));
         setContentView(root);
     }
@@ -541,8 +547,9 @@ public final class CameraCaptureActivity extends Activity {
                 runOnUiThread(() -> {
                     Bitmap previous = lastResult;
                     lastResult = display;
-                    resultThumb.setImageBitmap(display);
-                    resultThumb.setVisibility(View.VISIBLE);
+                    galleryPreview.setImageBitmap(display);
+                    galleryPreview.setVisibility(View.VISIBLE);
+                    galleryButton.setVisibility(View.GONE);
                     if (previous != null && previous != display && !previous.isRecycled()) previous.recycle();
                     setStatus("Done · originals + 2× image saved in the same folder");
                     busy.set(false);
