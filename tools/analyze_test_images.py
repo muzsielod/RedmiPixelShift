@@ -122,6 +122,67 @@ if fused and sources:
         lines.append(f"- {p.name}: {w}x{h}; gradient energy={fe:.3f} "
                      f"(bicubic baseline {be:.3f}, ratio {fe/max(be,1e-9):.3f}); "
                      f"Laplacian variance={fl:.3f} (baseline {bl:.3f}, ratio {fl/max(bl,1e-9):.3f})")
+
+# Export visual-review images so the analysis artifact includes both metrics and
+# image-level evidence. A center crop is kept at native 2x output pixel scale.
+if fused and sources:
+    review = OUT / "visual-review"
+    review.mkdir(parents=True, exist_ok=True)
+
+    def version_number(item):
+        match = re.search(r"\\((\\d+)\\)$", item[0].stem)
+        return int(match.group(1)) if match else 0
+
+    latest_path, latest_image = max(fused, key=version_number)
+    latest_h, latest_w = latest_image.shape[:2]
+    preview_width = 1600
+    preview_height = max(1, round(latest_h * preview_width / latest_w))
+    preview = cv2.resize(latest_image, (preview_width, preview_height),
+                         interpolation=cv2.INTER_AREA)
+    cv2.imwrite(str(review / "latest-full-preview.jpg"), preview,
+                [cv2.IMWRITE_JPEG_QUALITY, 90])
+
+    if (latest_w, latest_h) == (rw * 2, rh * 2):
+        crop_size = min(640, rw // 3, rh // 3)
+        x0 = max(0, min(rw - crop_size, rw // 2 - crop_size // 2))
+        y0 = max(0, min(rh - crop_size, rh // 2 - crop_size // 2))
+        x1, y1 = x0 + crop_size, y0 + crop_size
+        base_crop = base[y0*2:y1*2, x0*2:x1*2]
+
+        by_stem = {p.stem.lower(): (p, im) for p, im in fused}
+        candidates = [
+            ("Bicubic enlargement baseline", base_crop),
+            ("Earlier fused output", by_stem.get("redmipixelshift-fused", (None, None))[1]),
+            ("Previous corrupted output", by_stem.get("redmipixelshift-fused (3)", (None, None))[1]),
+            ("Latest fused output", latest_image),
+        ]
+        tiles = []
+        for label, candidate in candidates:
+            if candidate is None:
+                continue
+            if candidate.shape[:2] == (rh, rw):
+                candidate = cv2.resize(candidate, (rw*2, rh*2),
+                                       interpolation=cv2.INTER_CUBIC)
+            crop = (candidate[y0*2:y1*2, x0*2:x1*2]
+                    if candidate.shape[:2] == (rh*2, rw*2) else candidate)
+            if crop.shape[:2] != (crop_size*2, crop_size*2):
+                continue
+            header = np.full((52, crop_size*2, 3), 28, dtype=np.uint8)
+            cv2.putText(header, label, (18, 35), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.85, (245, 245, 245), 2, cv2.LINE_AA)
+            tiles.append(np.vstack([header, crop]))
+        if tiles:
+            while len(tiles) < 4:
+                tiles.append(np.full_like(tiles[0], 24))
+            top = np.hstack(tiles[:2])
+            bottom = np.hstack(tiles[2:4])
+            cv2.imwrite(str(review / "comparison-center-1to1.jpg"),
+                        np.vstack([top, bottom]),
+                        [cv2.IMWRITE_JPEG_QUALITY, 94])
+        lines += ["", "## Visual review artifacts",
+                  f"- Latest output: {latest_path.name}",
+                  "- visual-review/latest-full-preview.jpg: full-frame preview",
+                  "- visual-review/comparison-center-1to1.jpg: matched center crop at native output pixel scale"]
 report = "\n".join(lines) + "\n"
 (OUT/"analysis-report.md").write_text(report, encoding="utf-8")
 (OUT/"inventory.json").write_text(json.dumps(records, indent=2), encoding="utf-8")
