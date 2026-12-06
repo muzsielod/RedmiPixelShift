@@ -355,10 +355,9 @@ final class JpegSuperResolution {
         for(int a=0;a<count-2;a++) if(valid[a])
             for(int b=a+1;b<count-1;b++) if(valid[b])
                 for(int d=b+1;d<count;d++) if(valid[d]) {
-                    double[] mx=fitAffineLeastSquares(x,y,dx,new boolean[]{a==0,b==0,d==0});
                     // Fit the candidate triplet directly; a separate helper avoids
                     // constructing a sparse mask for arbitrary triplet indices.
-                    mx=fitAffineTriplet(x,y,dx,a,b,d);
+                    double[] mx=fitAffineTriplet(x,y,dx,a,b,d);
                     double[] my=fitAffineTriplet(x,y,dy,a,b,d);
                     if(mx==null || my==null) continue;
                     boolean[] inliers=new boolean[count];
