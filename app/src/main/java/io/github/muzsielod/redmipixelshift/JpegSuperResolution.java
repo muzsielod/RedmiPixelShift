@@ -26,6 +26,7 @@ final class JpegSuperResolution {
     private static final int MOTION_REJECTION_EDGE_ALLOWANCE = 28;
     private static final int[] SRGB_TO_LINEAR_Q16 = new int[256];
     private static final int[] LINEAR_TO_SRGB = new int[65536];
+    private static final int[] WEIGHT_TO_RECIPROCAL_Q24 = new int[256];
     static {
         for(int i=0;i<256;i++) {
             double v=i/255.0;
@@ -36,6 +37,9 @@ final class JpegSuperResolution {
             double s=v<=0.0031308?v*12.92:1.055*Math.pow(v,1.0/2.4)-0.055;
             LINEAR_TO_SRGB[i]=(int)Math.max(0,Math.min(255,Math.round(s*255.0)));
         }
+        // One reciprocal is shared by the R, G and B accumulator averages.
+        for(int weight=1;weight<WEIGHT_TO_RECIPROCAL_Q24.length;weight++)
+            WEIGHT_TO_RECIPROCAL_Q24[weight]=(int)(((1L<<24)+weight/2)/weight);
     }
 
     private JpegSuperResolution() {}
@@ -634,9 +638,13 @@ final class JpegSuperResolution {
         for(int x=0;x<width;x++) {
             int weight=weights[base+x]&255;
             if(weight==0) throw new IllegalStateException("Output pixel lost its fallback weight.");
-            int red=LINEAR_TO_SRGB[(redRow[x]+weight/2)/weight];
-            int green=LINEAR_TO_SRGB[(greenRow[x]+weight/2)/weight];
-            int blue=LINEAR_TO_SRGB[(blueRow[x]+weight/2)/weight];
+            int inverseWeightQ24=WEIGHT_TO_RECIPROCAL_Q24[weight];
+            int redLinear=(int)(((long)redRow[x]*inverseWeightQ24+(1L<<23))>>>24);
+            int greenLinear=(int)(((long)greenRow[x]*inverseWeightQ24+(1L<<23))>>>24);
+            int blueLinear=(int)(((long)blueRow[x]*inverseWeightQ24+(1L<<23))>>>24);
+            int red=LINEAR_TO_SRGB[Math.min(65535,redLinear)];
+            int green=LINEAR_TO_SRGB[Math.min(65535,greenLinear)];
+            int blue=LINEAR_TO_SRGB[Math.min(65535,blueLinear)];
             encodedRow[x]=0xff000000|(red<<16)|(green<<8)|blue;
         }
         output.setPixels(encodedRow,0,width,0,rowY,width,1);
@@ -729,10 +737,15 @@ final class JpegSuperResolution {
         return accumulated+SRGB_TO_LINEAR_Q16[srgbValue]*sampleWeight;
     }
 
-    static int encodeLinearChannel(int weightedLinearSum,int totalWeight) {
-        if(weightedLinearSum<0 || totalWeight<=0)
+    static int weightedLinearAverage(int weightedLinearSum,int totalWeight) {
+        if(weightedLinearSum<0 || totalWeight<=0 || totalWeight>=WEIGHT_TO_RECIPROCAL_Q24.length)
             throw new IllegalArgumentException("Invalid linear accumulator weight.");
-        int linear=(weightedLinearSum+totalWeight/2)/totalWeight;
+        int inverseWeightQ24=WEIGHT_TO_RECIPROCAL_Q24[totalWeight];
+        return (int)(((long)weightedLinearSum*inverseWeightQ24+(1L<<23))>>>24);
+    }
+
+    static int encodeLinearChannel(int weightedLinearSum,int totalWeight) {
+        int linear=weightedLinearAverage(weightedLinearSum,totalWeight);
         return LINEAR_TO_SRGB[Math.max(0,Math.min(65535,linear))];
     }
 
