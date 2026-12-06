@@ -667,7 +667,15 @@ public final class CameraCaptureActivity extends Activity {
             int childWidthSpec = MeasureSpec.makeMeasureSpec(childWidth, MeasureSpec.EXACTLY);
             int childHeightSpec = MeasureSpec.makeMeasureSpec(childHeight, MeasureSpec.EXACTLY);
             for (int i = 0; i < getChildCount(); i++) {
-                getChildAt(i).measure(childWidthSpec, childHeightSpec);
+                View child = getChildAt(i);
+                if (i == 0) {
+                    // The TextureView fills only the correctly proportioned viewport.
+                    child.measure(childWidthSpec, childHeightSpec);
+                } else {
+                    // Overlay controls (such as the 54dp focus ring) retain their
+                    // own layout dimensions rather than being stretched to preview size.
+                    measureChild(child, widthMeasureSpec, heightMeasureSpec);
+                }
             }
         }
 
@@ -678,9 +686,15 @@ public final class CameraCaptureActivity extends Activity {
                 View child = getChildAt(i);
                 int childWidth = child.getMeasuredWidth();
                 int childHeight = child.getMeasuredHeight();
-                int childLeft = (width - childWidth) / 2;
-                int childTop = (height - childHeight) / 2;
-                child.layout(childLeft, childTop, childLeft + childWidth, childTop + childHeight);
+                if (i == 0) {
+                    int childLeft = (width - childWidth) / 2;
+                    int childTop = (height - childHeight) / 2;
+                    child.layout(childLeft, childTop, childLeft + childWidth, childTop + childHeight);
+                } else {
+                    // FrameLayout overlays are positioned from the frame origin;
+                    // focusAt() adds the viewport's centering offset.
+                    child.layout(0, 0, childWidth, childHeight);
+                }
             }
         }
     }
