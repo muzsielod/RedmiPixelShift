@@ -146,10 +146,12 @@ final class JpegSuperResolution {
                         continue;
                     }
                     Estimate estimate=estimate(referenceGray,movingGray,width,height);
-                    if(estimate.score<MIN_CORRELATION || estimate.peakMargin<0.0015)
-                        throw new IOException("Frame "+(frame+1)+" failed confident registration (correlation="+
+                    if(estimate.score<MIN_CORRELATION || estimate.peakMargin<0.0015) {
+                        lines.add("Frame "+(frame+1)+": skipped because registration confidence was insufficient (correlation="+
                                 String.format(java.util.Locale.US,"%.3f",estimate.score)+", distinct-peak margin="+
-                                String.format(java.util.Locale.US,"%.4f",estimate.peakMargin)+"). Select a sharper, more stable sequence.");
+                                String.format(java.util.Locale.US,"%.4f",estimate.peakMargin)+").");
+                        continue;
+                    }
                     Warp warp=estimateLocalWarp(referenceGray,movingGray,width,height,estimate);
                     int phaseX=halfPixelPhase(estimate.dx);
                     int phaseY=halfPixelPhase(estimate.dy);
