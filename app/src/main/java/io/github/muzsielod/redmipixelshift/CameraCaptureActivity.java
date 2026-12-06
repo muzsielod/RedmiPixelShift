@@ -528,6 +528,9 @@ public final class CameraCaptureActivity extends Activity {
     }
 
     private void processCapturedFiles(List<String> names) {
+        DiagnosticsStore.saveCapture(this, folder, names,
+                "LATEST CAMERA JPEG BURST\nFrames captured: " + names.size()
+                        + "\nCapture folder: " + folder + "\n\nReconstruction report pending…\n");
         new Thread(() -> {
             Bitmap resultBitmap = null;
             try {
@@ -536,6 +539,10 @@ public final class CameraCaptureActivity extends Activity {
                     throw new IllegalStateException("Only found " + uris.size() + " of " + names.size() + " saved frames.");
                 JpegSuperResolution.Result result = JpegSuperResolution.process(uris, getContentResolver());
                 resultBitmap = result.bitmap;
+                StringBuilder diagnostic = new StringBuilder(result.report);
+                diagnostic.append("\nCapture folder: ").append(folder).append("\nInput files:\n");
+                for (String name : names) diagnostic.append(" - ").append(name).append("\n");
+                DiagnosticsStore.saveCapture(this, folder, names, diagnostic.toString());
                 String first = names.get(0);
                 String prefix = first.endsWith("_01.jpg") ? first.substring(0, first.length() - 7) : "RedmiPixelShift";
                 String outputName = prefix + "_2x.jpg";
@@ -550,6 +557,7 @@ public final class CameraCaptureActivity extends Activity {
                     stream.flush();
                 }
                 getPreferences(MODE_PRIVATE).edit().putString("last_output_uri", output.toString()).apply();
+                DiagnosticsStore.appendReport(this, "\nOutput file: " + outputName + "\nOutput URI: " + output + "\nSave status: SUCCESS\n");
                 Bitmap display = resultBitmap;
                 runOnUiThread(() -> {
                     Bitmap previous = lastResult;
@@ -567,6 +575,8 @@ public final class CameraCaptureActivity extends Activity {
                 });
             } catch (Exception e) {
                 if (resultBitmap != null && !resultBitmap.isRecycled()) resultBitmap.recycle();
+                DiagnosticsStore.appendReport(this, "\nCAMERA RECONSTRUCTION OUTPUT FAILED\n"
+                        + e.getClass().getSimpleName() + ": " + e.getMessage() + "\n");
                 runOnUiThread(() -> {
                     setStatus("Reconstruction failed; original frames remain saved. " + describe(e));
                     busy.set(false);
