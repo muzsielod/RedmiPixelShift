@@ -24,12 +24,12 @@ final class JpegSuperResolution {
     private static final double MIN_CORRELATION = 0.25;
     private static final int MOTION_REJECTION_BASE = 28;
     private static final int MOTION_REJECTION_EDGE_ALLOWANCE = 28;
-    private static final float[] SRGB_TO_LINEAR = new float[256];
+    private static final int[] SRGB_TO_LINEAR_Q16 = new int[256];
     private static final int[] LINEAR_TO_SRGB = new int[65536];
     static {
         for(int i=0;i<256;i++) {
             double v=i/255.0;
-            SRGB_TO_LINEAR[i]=(float)(v<=0.04045?v/12.92:Math.pow((v+0.055)/1.055,2.4));
+            SRGB_TO_LINEAR_Q16[i]=(int)Math.round((v<=0.04045?v/12.92:Math.pow((v+0.055)/1.055,2.4))*65535.0);
         }
         for(int i=0;i<65536;i++) {
             double v=i/65535.0;
@@ -661,23 +661,34 @@ final class JpegSuperResolution {
         if(oldWeight==0) {
             outputRows[rowIndex][x]=sample;
         } else {
-            double alpha=sampleWeight/(double)total;
-            outputRows[rowIndex][x]=weightedAverage(oldPixel,sample,alpha);
+            outputRows[rowIndex][x]=weightedAverage(oldPixel,sample,sampleWeight,total);
         }
         weights[index]=(byte)Math.min(255,total);
     }
 
-    private static int weightedAverage(int oldPixel,int sample,double alpha) {
-        int r=weightedChannel((oldPixel>>>16)&255,(sample>>>16)&255,alpha);
-        int g=weightedChannel((oldPixel>>>8)&255,(sample>>>8)&255,alpha);
-        int b=weightedChannel(oldPixel&255,sample&255,alpha);
+    /**
+     * Integer fixed-point linear-light blend. One Q15 alpha division is shared
+     * by all channels, and Q16 LUT values keep the channel path to integer
+     * multiplies, adds and shifts. This avoids repeated double arithmetic in
+     * the hottest part of full-resolution multi-frame fusion.
+     */
+    static int weightedAverage(int oldPixel,int sample,int sampleWeight,int totalWeight) {
+        if(totalWeight<=0 || sampleWeight<0 || sampleWeight>totalWeight)
+            throw new IllegalArgumentException("Invalid linear blend weights.");
+        int alphaQ15=(sampleWeight*32768+totalWeight/2)/totalWeight;
+        int inverseQ15=32768-alphaQ15;
+        int r=weightedChannel((oldPixel>>>16)&255,(sample>>>16)&255,inverseQ15,alphaQ15);
+        int g=weightedChannel((oldPixel>>>8)&255,(sample>>>8)&255,inverseQ15,alphaQ15);
+        int b=weightedChannel(oldPixel&255,sample&255,inverseQ15,alphaQ15);
         return 0xff000000|(r<<16)|(g<<8)|b;
     }
 
-    private static int weightedChannel(int oldValue,int newValue,double alpha) {
-        double linear=SRGB_TO_LINEAR[oldValue]*(1.0-alpha)+SRGB_TO_LINEAR[newValue]*alpha;
-        int index=(int)Math.max(0,Math.min(65535,Math.round(linear*65535.0)));
-        return LINEAR_TO_SRGB[index];
+    private static int weightedChannel(int oldValue,int newValue,int inverseQ15,int alphaQ15) {
+        // The weighted sum is bounded by 65535*32768 plus the rounding term,
+        // which fits in a signed 32-bit integer.
+        int linear=(SRGB_TO_LINEAR_Q16[oldValue]*inverseQ15+
+                SRGB_TO_LINEAR_Q16[newValue]*alphaQ15+16384)>>15;
+        return LINEAR_TO_SRGB[Math.max(0,Math.min(65535,linear))];
     }
 
     private static final class Warp {
