@@ -75,11 +75,14 @@ final class JpegSuperResolution {
             }
             int[] sourceRow=new int[width];
             int[] outputRow=new int[outWidth];
+            // The enlarged reference is a low-weight fallback prior, not a
+            // captured high-resolution measurement. Real samples quickly
+            // dominate it during weighted splatting.
+            java.util.Arrays.fill(counts,(byte)2);
             for(int y=0;y<height;y++) {
                 reference.getPixels(sourceRow,0,width,0,y,width,1);
                 output.getPixels(outputRow,0,outWidth,0,y*2,outWidth,1);
-                // The reference frame contributes real samples at even/even
-                // coordinates. Weight units are fixed-point (16 == one full sample).
+                // 16 fixed-point units represent one full captured sample.
                 for(int x=0;x<width;x++) counts[(y*2)*outWidth+x*2]=16;
             }
             reference.recycle(); reference=null;
@@ -126,7 +129,7 @@ final class JpegSuperResolution {
             lines.add("Observed translation span: X="+String.format(java.util.Locale.US,"%.2f",phaseX)+
                     " px, Y="+String.format(java.util.Locale.US,"%.2f",phaseY)+" px.");
             long sampled=0,multiple=0;
-            for(byte count:counts) { int n=count&255; if(n>0)sampled++; if(n>16)multiple++; }
+            for(byte count:counts) { int n=count&255; if(n>2)sampled++; if(n>17)multiple++; }
             lines.add("Frames combined: "+fused+"/"+uris.size()+".");
             lines.add("Reconstruction coverage: "+String.format(java.util.Locale.US,"%.1f",100.0*sampled/outputPixels)+
                     "% of output pixels received weighted source samples; "+String.format(java.util.Locale.US,"%.1f",100.0*multiple/outputPixels)+
@@ -211,7 +214,7 @@ final class JpegSuperResolution {
         int baseX=(int)Math.round(global.dx),baseY=(int)Math.round(global.dy);
         for(int gy=0;gy<3;gy++) for(int gx=0;gx<3;gx++) {
             Estimate local=estimateRegion(reference,moving,width,height,centersX[gx],centersY[gy],
-                    5,baseX,baseY,96);
+                    8,baseX,baseY,96);
             if(local.score>=0.25 && local.peakMargin>=0.0008) {
                 dx[gy][gx]=local.dx; dy[gy][gx]=local.dy;
             } else {
