@@ -26,6 +26,7 @@ final class JpegSuperResolution {
     private static final int MOTION_REJECTION_EDGE_ALLOWANCE = 28;
     private static final int[] SRGB_TO_LINEAR_Q16 = new int[256];
     private static final int[] LINEAR_TO_SRGB = new int[65536];
+    private static final int[] WEIGHT_TO_RECIPROCAL_Q24 = new int[256];
     static {
         for(int i=0;i<256;i++) {
             double v=i/255.0;
@@ -36,6 +37,9 @@ final class JpegSuperResolution {
             double s=v<=0.0031308?v*12.92:1.055*Math.pow(v,1.0/2.4)-0.055;
             LINEAR_TO_SRGB[i]=(int)Math.max(0,Math.min(255,Math.round(s*255.0)));
         }
+        // One reciprocal is shared by the R, G and B accumulator averages.
+        for(int weight=1;weight<WEIGHT_TO_RECIPROCAL_Q24.length;weight++)
+            WEIGHT_TO_RECIPROCAL_Q24[weight]=(int)(((1L<<24)+weight/2)/weight);
     }
 
     private JpegSuperResolution() {}
@@ -501,7 +505,14 @@ final class JpegSuperResolution {
         int w=moving.getWidth(),h=moving.getHeight(),ow=output.getWidth(),oh=output.getHeight();
         double minDy=warp.minimumDy(),maxDy=warp.maximumDy();
         int maxRows=(int)Math.ceil(2.0*(maxDy-minDy))+6;
-        int[][] outputRows=new int[Math.max(6,maxRows)][ow];
+        int rowCapacity=Math.max(6,maxRows);
+        // Keep only the active output-row window in linear-light accumulators.
+        // This avoids converting the previous sRGB result for every individual splat
+        // while keeping the additional memory bounded by the row-buffer capacity.
+        int[][] redRows=new int[rowCapacity][ow];
+        int[][] greenRows=new int[rowCapacity][ow];
+        int[][] blueRows=new int[rowCapacity][ow];
+        int[] encodedRow=new int[ow];
         // Circular storage prevents array-slot aliasing when completed rows are flushed.
         int firstBufferedY=-1,bufferedCount=0,head=0;
         for(int y=0;y<h;y++) {
@@ -514,10 +525,11 @@ final class JpegSuperResolution {
             int rowsBeforeCurrent=Math.max(0,minOy-firstBufferedY);
             int flushCount=Math.min(bufferedCount,rowsBeforeCurrent);
             for(int k=0;k<flushCount;k++) {
-                int slot=ringBufferIndex(head,k,outputRows.length);
-                output.setPixels(outputRows[slot],0,ow,0,firstBufferedY+k,ow,1);
+                int slot=ringBufferIndex(head,k,rowCapacity);
+                flushLinearRow(output,encodedRow,redRows[slot],greenRows[slot],blueRows[slot],
+                        weights,firstBufferedY+k,ow);
             }
-            head=ringBufferIndex(head,flushCount,outputRows.length);
+            head=ringBufferIndex(head,flushCount,rowCapacity);
             firstBufferedY+=flushCount;
             bufferedCount-=flushCount;
 
@@ -528,11 +540,11 @@ final class JpegSuperResolution {
                 bufferedCount=0;
             }
             while(firstBufferedY+bufferedCount<=maxOy) {
-                if(bufferedCount>=outputRows.length)
+                if(bufferedCount>=rowCapacity)
                     throw new IllegalStateException("Local motion field exceeded its row buffer.");
-                int slot=ringBufferIndex(head,bufferedCount,outputRows.length);
-                output.getPixels(outputRows[slot],0,ow,0,
-                        firstBufferedY+bufferedCount,ow,1);
+                int slot=ringBufferIndex(head,bufferedCount,rowCapacity);
+                loadLinearRow(output,encodedRow,redRows[slot],greenRows[slot],blueRows[slot],
+                        weights,firstBufferedY+bufferedCount,ow);
                 bufferedCount++;
             }
 
@@ -578,23 +590,64 @@ final class JpegSuperResolution {
                         continue;
                     }
                 }
+                // Convert the source sample once, then reuse its linear channels
+                // for all four bilinear destinations.
+                int sampleLinearR=SRGB_TO_LINEAR_Q16[(pixel>>>16)&255];
+                int sampleLinearG=SRGB_TO_LINEAR_Q16[(pixel>>>8)&255];
+                int sampleLinearB=SRGB_TO_LINEAR_Q16[pixel&255];
                 double fx=2.0*rx, fy=2.0*ry;
                 int x0=(int)Math.floor(fx),y0=(int)Math.floor(fy);
                 double tx=fx-x0,ty=fy-y0;
-                splat(outputRows,weights,frameCoverage,ow,oh,firstBufferedY,head,
-                        x0,y0,pixel,(1.0-tx)*(1.0-ty),sampleFrameWeight,frameId);
-                splat(outputRows,weights,frameCoverage,ow,oh,firstBufferedY,head,
-                        x0+1,y0,pixel,tx*(1.0-ty),sampleFrameWeight,frameId);
-                splat(outputRows,weights,frameCoverage,ow,oh,firstBufferedY,head,
-                        x0,y0+1,pixel,(1.0-tx)*ty,sampleFrameWeight,frameId);
-                splat(outputRows,weights,frameCoverage,ow,oh,firstBufferedY,head,
-                        x0+1,y0+1,pixel,tx*ty,sampleFrameWeight,frameId);
+                splat(redRows,greenRows,blueRows,weights,frameCoverage,ow,oh,firstBufferedY,head,
+                        x0,y0,sampleLinearR,sampleLinearG,sampleLinearB,
+                        (1.0-tx)*(1.0-ty),sampleFrameWeight,frameId);
+                splat(redRows,greenRows,blueRows,weights,frameCoverage,ow,oh,firstBufferedY,head,
+                        x0+1,y0,sampleLinearR,sampleLinearG,sampleLinearB,
+                        tx*(1.0-ty),sampleFrameWeight,frameId);
+                splat(redRows,greenRows,blueRows,weights,frameCoverage,ow,oh,firstBufferedY,head,
+                        x0,y0+1,sampleLinearR,sampleLinearG,sampleLinearB,
+                        (1.0-tx)*ty,sampleFrameWeight,frameId);
+                splat(redRows,greenRows,blueRows,weights,frameCoverage,ow,oh,firstBufferedY,head,
+                        x0+1,y0+1,sampleLinearR,sampleLinearG,sampleLinearB,
+                        tx*ty,sampleFrameWeight,frameId);
             }
         }
         for(int k=0;k<bufferedCount;k++) {
-            int slot=ringBufferIndex(head,k,outputRows.length);
-            output.setPixels(outputRows[slot],0,ow,0,firstBufferedY+k,ow,1);
+            int slot=ringBufferIndex(head,k,rowCapacity);
+            flushLinearRow(output,encodedRow,redRows[slot],greenRows[slot],blueRows[slot],
+                    weights,firstBufferedY+k,ow);
         }
+    }
+
+    private static void loadLinearRow(Bitmap output,int[] encodedRow,int[] redRow,
+            int[] greenRow,int[] blueRow,byte[] weights,int rowY,int width) {
+        output.getPixels(encodedRow,0,width,0,rowY,width,1);
+        int base=rowY*width;
+        for(int x=0;x<width;x++) {
+            int pixel=encodedRow[x];
+            int weight=weights[base+x]&255;
+            redRow[x]=SRGB_TO_LINEAR_Q16[(pixel>>>16)&255]*weight;
+            greenRow[x]=SRGB_TO_LINEAR_Q16[(pixel>>>8)&255]*weight;
+            blueRow[x]=SRGB_TO_LINEAR_Q16[pixel&255]*weight;
+        }
+    }
+
+    private static void flushLinearRow(Bitmap output,int[] encodedRow,int[] redRow,
+            int[] greenRow,int[] blueRow,byte[] weights,int rowY,int width) {
+        int base=rowY*width;
+        for(int x=0;x<width;x++) {
+            int weight=weights[base+x]&255;
+            if(weight==0) throw new IllegalStateException("Output pixel lost its fallback weight.");
+            int inverseWeightQ24=WEIGHT_TO_RECIPROCAL_Q24[weight];
+            int redLinear=(int)(((long)redRow[x]*inverseWeightQ24+(1L<<23))>>>24);
+            int greenLinear=(int)(((long)greenRow[x]*inverseWeightQ24+(1L<<23))>>>24);
+            int blueLinear=(int)(((long)blueRow[x]*inverseWeightQ24+(1L<<23))>>>24);
+            int red=LINEAR_TO_SRGB[Math.min(65535,redLinear)];
+            int green=LINEAR_TO_SRGB[Math.min(65535,greenLinear)];
+            int blue=LINEAR_TO_SRGB[Math.min(65535,blueLinear)];
+            encodedRow[x]=0xff000000|(red<<16)|(green<<8)|blue;
+        }
+        output.setPixels(encodedRow,0,width,0,rowY,width,1);
     }
 
     /** Maps a logical buffered-row offset to a physical circular-buffer slot. */
@@ -639,11 +692,13 @@ final class JpegSuperResolution {
         return (int)Math.round(top*(1-ty)+bottom*ty);
     }
 
-    private static void splat(int[][] outputRows,byte[] weights,byte[] frameCoverage,
-            int width,int height,int firstOutputY,int rowHead,int x,int y,int sample,double fraction,
+    private static void splat(int[][] redRows,int[][] greenRows,int[][] blueRows,
+            byte[] weights,byte[] frameCoverage,int width,int height,int firstOutputY,int rowHead,
+            int x,int y,int sampleLinearR,int sampleLinearG,int sampleLinearB,double fraction,
             int frameWeight,int frameId) {
+        int rowCapacity=redRows.length;
         if(fraction<=0.0001 || x<0 || x>=width || y<firstOutputY ||
-                y>=height || y>=firstOutputY+outputRows.length) return;
+                y>=height || y>=firstOutputY+rowCapacity) return;
         int sampleWeight=(int)Math.round(fraction*frameWeight);
         if(sampleWeight<=0)return;
         int index=y*width+x;
@@ -654,24 +709,46 @@ final class JpegSuperResolution {
             frameCount=Math.min(15,frameCount+1);
             frameCoverage[index]=(byte)((frameId<<4)|frameCount);
         }
+        int rowIndex=rowHead+(y-firstOutputY);
+        if(rowIndex>=rowCapacity) rowIndex-=rowCapacity;
         int oldWeight=weights[index]&255;
-        int total=oldWeight+sampleWeight;
-        int rowIndex=ringBufferIndex(rowHead,y-firstOutputY,outputRows.length);
-        int oldPixel=outputRows[rowIndex][x];
-        if(oldWeight==0) {
-            outputRows[rowIndex][x]=sample;
-        } else {
-            outputRows[rowIndex][x]=weightedAverage(oldPixel,sample,sampleWeight,total);
+        // Keep the 8-bit weight plane bounded without changing the accumulated
+        // linear-light mean if an unusually compressed warp concentrates samples.
+        if(oldWeight+sampleWeight>255) {
+            redRows[rowIndex][x]=(redRows[rowIndex][x]+1)>>>1;
+            greenRows[rowIndex][x]=(greenRows[rowIndex][x]+1)>>>1;
+            blueRows[rowIndex][x]=(blueRows[rowIndex][x]+1)>>>1;
+            oldWeight=(oldWeight+1)>>>1;
         }
-        weights[index]=(byte)Math.min(255,total);
+        redRows[rowIndex][x]+=sampleLinearR*sampleWeight;
+        greenRows[rowIndex][x]+=sampleLinearG*sampleWeight;
+        blueRows[rowIndex][x]+=sampleLinearB*sampleWeight;
+        weights[index]=(byte)(oldWeight+sampleWeight);
     }
 
     /**
-     * Integer fixed-point linear-light blend. One Q15 alpha division is shared
-     * by all channels, and Q16 LUT values keep the channel path to integer
-     * multiplies, adds and shifts. This avoids repeated double arithmetic in
-     * the hottest part of full-resolution multi-frame fusion.
+     * Legacy sequential blend retained as a regression reference for tests.
+     * Production fusion now accumulates source samples in row-local linear-light
+     * sums and performs one sRGB conversion when each output row is flushed.
      */
+    static int accumulateLinearChannel(int accumulated,int srgbValue,int sampleWeight) {
+        if(accumulated<0 || srgbValue<0 || srgbValue>255 || sampleWeight<0)
+            throw new IllegalArgumentException("Invalid linear accumulator input.");
+        return accumulated+SRGB_TO_LINEAR_Q16[srgbValue]*sampleWeight;
+    }
+
+    static int weightedLinearAverage(int weightedLinearSum,int totalWeight) {
+        if(weightedLinearSum<0 || totalWeight<=0 || totalWeight>=WEIGHT_TO_RECIPROCAL_Q24.length)
+            throw new IllegalArgumentException("Invalid linear accumulator weight.");
+        int inverseWeightQ24=WEIGHT_TO_RECIPROCAL_Q24[totalWeight];
+        return (int)(((long)weightedLinearSum*inverseWeightQ24+(1L<<23))>>>24);
+    }
+
+    static int encodeLinearChannel(int weightedLinearSum,int totalWeight) {
+        int linear=weightedLinearAverage(weightedLinearSum,totalWeight);
+        return LINEAR_TO_SRGB[Math.max(0,Math.min(65535,linear))];
+    }
+
     static int weightedAverage(int oldPixel,int sample,int sampleWeight,int totalWeight) {
         if(totalWeight<=0 || sampleWeight<0 || sampleWeight>totalWeight)
             throw new IllegalArgumentException("Invalid linear blend weights.");
