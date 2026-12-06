@@ -82,6 +82,7 @@ public final class CameraCaptureActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        CrashLog.install(this);
         cameraManager = (CameraManager) getSystemService(CAMERA_SERVICE);
         folder = readSavedFolder();
         buildUi();
@@ -143,6 +144,11 @@ public final class CameraCaptureActivity extends Activity {
         status.setTextSize(12);
         status.setGravity(Gravity.CENTER);
         status.setPadding(0, 0, 0, dp(10));
+        status.setOnLongClickListener(v -> {
+            startActivity(new Intent(CameraCaptureActivity.this, MainActivity.class));
+            return true;
+        });
+        status.setContentDescription("Capture status. Long-press for camera diagnostics.");
         panel.addView(status, new LinearLayout.LayoutParams(-1, -2));
 
         LinearLayout controls = new LinearLayout(this);
