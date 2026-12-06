@@ -123,7 +123,7 @@ final class JpegSuperResolution {
             lines.add("JPEG MULTI-FRAME SUPER-RESOLUTION");
             lines.add("Output: "+outWidth+"×"+outHeight+" ("+String.format(java.util.Locale.US,"%.2f",outputPixels/1_000_000.0)+" MP)");
             lines.add("Input: "+uris.size()+" processed JPEG frames.");
-            lines.add("Method: robust affine registration (translation, rotation, scale and shear) refined by bounded 3×3 local residuals; sub-pixel bilinear splatting and linear-light fusion.");
+            lines.add("Method: robust affine registration with bounded local residuals; sub-pixel bilinear splatting; edge-consistency-weighted, linear-light fusion.");
             lines.add("Reference frame: "+(referenceIndex+1)+"/"+uris.size()+" (automatically selected as the sharpest frame by Laplacian variance).");
             StringBuilder sharpnessSummary=new StringBuilder("Frame sharpness scan (Laplacian variance): ");
             for(int i=0;i<sharpnessByFrame.size();i++) {
@@ -172,7 +172,7 @@ final class JpegSuperResolution {
                     int frameWeight=(int)Math.max(6,Math.min(16,Math.round(16.0*Math.sqrt(
                             movingSharpness/Math.max(1.0,referenceSharpness)))));
                     int[] frameRejectedSamples={0};
-                    addSamples(output,counts,frameCoverage,moving,referenceGray,warp,sourceRow,
+                    addSamples(output,counts,frameCoverage,moving,referenceGray,movingGray,warp,sourceRow,
                             rejectedSamples,frameRejectedSamples,frameWeight,frame+1);
                     fused++;
                     lines.add("Frame "+(frame+1)+": fusion weight="+frameWeight+"/16; global "+String.format(java.util.Locale.US,"%+.2f, %+.2f",estimate.dx,estimate.dy)+
@@ -491,7 +491,7 @@ final class JpegSuperResolution {
      * This keeps the 50 MP working set within the existing heap budget.
      */
     private static void addSamples(Bitmap output,byte[] weights,byte[] frameCoverage,Bitmap moving,
-            byte[] referenceGray,Warp warp,int[] sourceRow,int[] rejectedSamples,
+            byte[] referenceGray,byte[] movingGray,Warp warp,int[] sourceRow,int[] rejectedSamples,
             int[] frameRejectedSamples,int frameWeight,int frameId) {
         int w=moving.getWidth(),h=moving.getHeight(),ow=output.getWidth(),oh=output.getHeight();
         double minDy=warp.minimumDy(),maxDy=warp.maximumDy();
@@ -518,25 +518,59 @@ final class JpegSuperResolution {
                 // The burst is exposure-locked. Large luminance disagreement is
                 // therefore more likely to be subject motion, occlusion, or a bad
                 // local warp than useful high-frequency information.
-                int motionThreshold=adaptiveMotionThreshold(referenceGray,w,h,rx,ry);
+                int refX=Math.max(1,Math.min(w-2,(int)Math.round(rx)));
+                int refY=Math.max(1,Math.min(h-2,(int)Math.round(ry)));
+                int refIndex=refY*w+refX;
+                int refGx=(referenceGray[refIndex+1]&255)-(referenceGray[refIndex-1]&255);
+                int refGy=(referenceGray[refIndex+w]&255)-(referenceGray[refIndex-w]&255);
+                int gradientMagnitude=Math.abs(refGx)+Math.abs(refGy);
+                int motionThreshold=MOTION_REJECTION_BASE+
+                        Math.min(MOTION_REJECTION_EDGE_ALLOWANCE,(gradientMagnitude*3)/8);
                 if (Math.abs(movingLuma-referenceLuma)>motionThreshold) {
                     rejectedSamples[0]++;
                     frameRejectedSamples[0]++;
                     continue;
                 }
+                int sampleFrameWeight=frameWeight;
+                // Compare edge gradients only where the reference contains a real
+                // edge. Flat regions avoid the extra reads; edge disagreement
+                // lowers the sample's influence and severe mismatch is rejected.
+                if(gradientMagnitude>=24) {
+                    int movingX=Math.max(1,Math.min(w-2,x));
+                    int movingY=Math.max(1,Math.min(h-2,y));
+                    int movingIndex=movingY*w+movingX;
+                    int movingGx=(movingGray[movingIndex+1]&255)-(movingGray[movingIndex-1]&255);
+                    int movingGy=(movingGray[movingIndex+w]&255)-(movingGray[movingIndex-w]&255);
+                    int gradientMismatch=Math.abs(movingGx-refGx)+Math.abs(movingGy-refGy);
+                    sampleFrameWeight=edgeAwareSampleWeight(frameWeight,gradientMagnitude,gradientMismatch);
+                    if(sampleFrameWeight==0) {
+                        rejectedSamples[0]++;
+                        frameRejectedSamples[0]++;
+                        continue;
+                    }
+                }
                 double fx=2.0*rx, fy=2.0*ry;
                 int x0=(int)Math.floor(fx),y0=(int)Math.floor(fy);
                 double tx=fx-x0,ty=fy-y0;
-                splat(outputRows,weights,frameCoverage,ow,oh,minOy,x0,y0,pixel,(1.0-tx)*(1.0-ty),frameWeight,frameId);
-                splat(outputRows,weights,frameCoverage,ow,oh,minOy,x0+1,y0,pixel,tx*(1.0-ty),frameWeight,frameId);
-                splat(outputRows,weights,frameCoverage,ow,oh,minOy,x0,y0+1,pixel,(1.0-tx)*ty,frameWeight,frameId);
-                splat(outputRows,weights,frameCoverage,ow,oh,minOy,x0+1,y0+1,pixel,tx*ty,frameWeight,frameId);
+                splat(outputRows,weights,frameCoverage,ow,oh,minOy,x0,y0,pixel,(1.0-tx)*(1.0-ty),sampleFrameWeight,frameId);
+                splat(outputRows,weights,frameCoverage,ow,oh,minOy,x0+1,y0,pixel,tx*(1.0-ty),sampleFrameWeight,frameId);
+                splat(outputRows,weights,frameCoverage,ow,oh,minOy,x0,y0+1,pixel,(1.0-tx)*ty,sampleFrameWeight,frameId);
+                splat(outputRows,weights,frameCoverage,ow,oh,minOy,x0+1,y0+1,pixel,tx*ty,sampleFrameWeight,frameId);
             }
             for(int k=0;k<rowCount;k++)
                 output.setPixels(outputRows[k],0,ow,0,minOy+k,ow,1);
         }
     }
 
+
+    /** Returns zero for a severe edge mismatch, otherwise a bounded confidence weight. */
+    static int edgeAwareSampleWeight(int frameWeight,int gradientMagnitude,int gradientMismatch) {
+        if(gradientMagnitude<24) return frameWeight;
+        int tolerance=32+(gradientMagnitude*3)/4;
+        if(gradientMismatch>tolerance*3) return 0;
+        double disagreement=Math.min(1.0,gradientMismatch/(double)tolerance);
+        return Math.max(3,(int)Math.round(frameWeight*(1.0-0.30*disagreement)));
+    }
 
     static int adaptiveMotionThreshold(byte[] gray,int width,int height,double x,double y) {
         int cx=Math.max(1,Math.min(width-2,(int)Math.round(x)));
