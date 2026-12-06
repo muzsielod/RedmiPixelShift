@@ -55,6 +55,7 @@ public final class CameraCaptureActivity extends Activity {
     private static final int REQUEST_FOLDER = 82;
     private TextureView preview;
     private FrameLayout previewFrame;
+    private AspectRatioFrameLayout pictureArea;
     private View focusMarker;
     private TextView status;
     private Button countButton;
@@ -98,6 +99,7 @@ public final class CameraCaptureActivity extends Activity {
 
         previewFrame = new FrameLayout(this);
         previewFrame.setBackgroundColor(Color.BLACK);
+        pictureArea = new AspectRatioFrameLayout(this);
         preview = new TextureView(this);
         preview.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
             @Override public void onSurfaceTextureAvailable(SurfaceTexture texture, int width, int height) {
@@ -117,7 +119,8 @@ public final class CameraCaptureActivity extends Activity {
             }
             return true;
         });
-        previewFrame.addView(preview, new FrameLayout.LayoutParams(-1, -1));
+        pictureArea.addView(preview, new FrameLayout.LayoutParams(-1, -1));
+        previewFrame.addView(pictureArea, new FrameLayout.LayoutParams(-1, -1));
         focusMarker = new View(this);
         android.graphics.drawable.GradientDrawable ring = new android.graphics.drawable.GradientDrawable();
         ring.setShape(android.graphics.drawable.GradientDrawable.OVAL);
@@ -263,6 +266,11 @@ public final class CameraCaptureActivity extends Activity {
                     cameraId = id;
                     characteristics = c;
                     previewSize = choosePreviewSize(map.getOutputSizes(SurfaceTexture.class));
+                    int sensor = valueOrZero(c.get(CameraCharacteristics.SENSOR_ORIENTATION));
+                    boolean quarterTurn = sensor % 180 != 0;
+                    pictureArea.setAspectRatio(
+                            quarterTurn ? previewSize.getHeight() : previewSize.getWidth(),
+                            quarterTurn ? previewSize.getWidth() : previewSize.getHeight());
                     break;
                 }
             }
@@ -377,8 +385,10 @@ public final class CameraCaptureActivity extends Activity {
             if (supports(CaptureRequest.CONTROL_AF_MODE))
                 previewRequest.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO);
             previewRequest.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START);
-            focusMarker.setX(Math.max(0, Math.min(viewWidth - dp(54), x - dp(27))));
-            focusMarker.setY(Math.max(0, Math.min(viewHeight - dp(54), y - dp(27))));
+            float offsetX = (previewFrame.getWidth() - viewWidth) / 2f;
+            float offsetY = (previewFrame.getHeight() - viewHeight) / 2f;
+            focusMarker.setX(offsetX + Math.max(0, Math.min(viewWidth - dp(54), x - dp(27))));
+            focusMarker.setY(offsetY + Math.max(0, Math.min(viewHeight - dp(54), y - dp(27))));
             focusMarker.setVisibility(View.VISIBLE);
             session.capture(previewRequest.build(), new CameraCaptureSession.CaptureCallback() {
                 @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest r, TotalCaptureResult result) {
@@ -542,6 +552,55 @@ public final class CameraCaptureActivity extends Activity {
 
     private int dp(float value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+
+    /** Keeps the TextureView at the rotated camera stream's natural aspect ratio. */
+    private static final class AspectRatioFrameLayout extends FrameLayout {
+        private float aspectRatio = 3f / 4f;
+
+        AspectRatioFrameLayout(Activity context) {
+            super(context);
+            setClipChildren(true);
+        }
+
+        void setAspectRatio(int width, int height) {
+            if (width <= 0 || height <= 0) return;
+            float ratio = width / (float) height;
+            if (Math.abs(ratio - aspectRatio) < 0.0005f) return;
+            aspectRatio = ratio;
+            requestLayout();
+        }
+
+        @Override protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int width = MeasureSpec.getSize(widthMeasureSpec);
+            int height = MeasureSpec.getSize(heightMeasureSpec);
+            setMeasuredDimension(width, height);
+            int childWidth = width;
+            int childHeight = height;
+            if (height > 0 && width / (float) height > aspectRatio) {
+                childWidth = Math.round(height * aspectRatio);
+            } else if (width > 0) {
+                childHeight = Math.round(width / aspectRatio);
+            }
+            int childWidthSpec = MeasureSpec.makeMeasureSpec(childWidth, MeasureSpec.EXACTLY);
+            int childHeightSpec = MeasureSpec.makeMeasureSpec(childHeight, MeasureSpec.EXACTLY);
+            for (int i = 0; i < getChildCount(); i++)
+                getChildAt(i).measure(childWidthSpec, childHeightSpec);
+        }
+
+        @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            int width = right - left;
+            int height = bottom - top;
+            for (int i = 0; i < getChildCount(); i++) {
+                View child = getChildAt(i);
+                int childWidth = child.getMeasuredWidth();
+                int childHeight = child.getMeasuredHeight();
+                int childLeft = (width - childWidth) / 2;
+                int childTop = (height - childHeight) / 2;
+                child.layout(childLeft, childTop, childLeft + childWidth, childTop + childHeight);
+            }
+        }
     }
 
     @Override protected void onResume() {
