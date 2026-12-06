@@ -137,6 +137,16 @@ public class JpegSuperResolutionTest {
         assertTrue(JpegSuperResolution.fitRobustAffine(x,y,dx,dy,valid)==null);
     }
 
+    @Test public void edgeAwareFusionPreservesConsistentEdgesAndRejectsStrongGhostEdges() {
+        assertEquals(16,JpegSuperResolution.edgeAwareSampleWeight(16,10,200));
+        int consistent=JpegSuperResolution.edgeAwareSampleWeight(16,100,20);
+        int inconsistent=JpegSuperResolution.edgeAwareSampleWeight(16,100,100);
+        assertTrue("Consistent edge samples should retain more weight",consistent>inconsistent);
+        assertTrue("Moderate mismatch should retain a nonzero contribution",inconsistent>0);
+        assertEquals("Severe edge disagreement should be rejected",0,
+                JpegSuperResolution.edgeAwareSampleWeight(16,100,400));
+    }
+
     @Test public void registrationRejectsFlatImagesWithNoVariance() {
         int width=512,height=512;
         byte[] flat=new byte[width*height];
