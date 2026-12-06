@@ -1,0 +1,41 @@
+name: Full-resolution test image analysis
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "TestImageFolder/**"
+      - ".github/workflows/full-resolution-image-analysis.yml"
+      - "tools/analyze_test_images.py"
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout test images
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install image analysis dependencies
+        run: python -m pip install --disable-pip-version-check numpy opencv-python-headless
+      - name: Analyze original JPEGs and fused outputs
+        run: python tools/analyze_test_images.py
+      - name: Publish report and inventory
+        uses: actions/upload-artifact@v4
+        with:
+          name: redmipixelshift-full-resolution-analysis
+          path: analysis-output/
+          if-no-files-found: error
+      - name: Add report to workflow summary
+        if: always()
+        run: |
+          if [ -f analysis-output/analysis-report.md ]; then
+            cat analysis-output/analysis-report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
