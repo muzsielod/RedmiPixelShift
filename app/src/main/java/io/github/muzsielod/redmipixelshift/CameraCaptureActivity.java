@@ -66,6 +66,7 @@ public final class CameraCaptureActivity extends Activity {
     private Handler cameraHandler;
     private CameraDevice camera;
     private CameraCaptureSession session;
+    private Surface previewSurface;
     private CaptureRequest.Builder previewRequest;
     private CameraCharacteristics characteristics;
     private String cameraId;
@@ -232,8 +233,14 @@ public final class CameraCaptureActivity extends Activity {
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
         if (requestCode == REQUEST_CAMERA && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
-            setStatus("Point at your subject · tap to focus");
-            if (preview != null && preview.isAvailable()) openPreviewCamera();
+            if (pendingCount > 0) {
+                int count = pendingCount;
+                pendingCount = 0;
+                startCapture(count);
+            } else {
+                setStatus("Point at your subject · tap to focus");
+                if (preview != null && preview.isAvailable()) openPreviewCamera();
+            }
         } else if (requestCode == REQUEST_CAMERA) {
             setStatus("Camera permission is required");
         }
@@ -302,7 +309,8 @@ public final class CameraCaptureActivity extends Activity {
             SurfaceTexture texture = preview.getSurfaceTexture();
             if (texture == null) return;
             texture.setDefaultBufferSize(previewSize.getWidth(), previewSize.getHeight());
-            Surface surface = new Surface(texture);
+            previewSurface = new Surface(texture);
+            Surface surface = previewSurface;
             camera.createCaptureSession(Collections.singletonList(surface), new CameraCaptureSession.StateCallback() {
                 @Override public void onConfigured(CameraCaptureSession configured) {
                     if (camera == null || busy.get()) { configured.close(); surface.release(); return; }
@@ -454,8 +462,11 @@ public final class CameraCaptureActivity extends Activity {
                 }
                 Bitmap display = resultBitmap;
                 runOnUiThread(() -> {
+                    Bitmap previous = lastResult;
+                    lastResult = display;
                     resultThumb.setImageBitmap(display);
                     resultThumb.setVisibility(View.VISIBLE);
+                    if (previous != null && previous != display && !previous.isRecycled()) previous.recycle();
                     setStatus("Done · originals + 2× image saved in the same folder");
                     busy.set(false);
                     shutterButton.setEnabled(true);
@@ -514,6 +525,7 @@ public final class CameraCaptureActivity extends Activity {
             camera = null;
         }
         previewRequest = null;
+        if (previewSurface != null) { previewSurface.release(); previewSurface = null; }
         if (cameraThread != null) {
             cameraThread.quitSafely();
             cameraThread = null;
