@@ -66,14 +66,12 @@ final class JpegSuperResolution {
                     }
                     double sharpness=laplacianVariance(toGray(candidate),width,height);
                     sharpnessByFrame.add(sharpness);
-                    if(sharpness>referenceSharpness) {
-                        referenceSharpness=sharpness;
-                        referenceIndex=i;
-                    }
                 } finally {
                     candidate.recycle();
                 }
             }
+            referenceIndex=selectReferenceIndex(sharpnessByFrame);
+            referenceSharpness=sharpnessByFrame.get(referenceIndex);
             reference=decode(resolver,uris.get(referenceIndex));
             referenceGray=toGray(reference);
             long sourcePixels=(long)width*height;
@@ -118,6 +116,13 @@ final class JpegSuperResolution {
             lines.add("Input: "+uris.size()+" processed JPEG frames.");
             lines.add("Method: confidence-checked 3×3 local displacement grid; sub-pixel bilinear splatting into a 2× grid with linear-light weighted fusion; unsampled locations use filtered reference enlargement.");
             lines.add("Reference frame: "+(referenceIndex+1)+"/"+uris.size()+" (automatically selected as the sharpest frame by Laplacian variance).");
+            StringBuilder sharpnessSummary=new StringBuilder("Frame sharpness scan (Laplacian variance): ");
+            for(int i=0;i<sharpnessByFrame.size();i++) {
+                if(i>0) sharpnessSummary.append(", ");
+                sharpnessSummary.append(i+1).append("=")
+                        .append(String.format(java.util.Locale.US,"%.2f",sharpnessByFrame.get(i)));
+            }
+            lines.add(sharpnessSummary.toString());
             lines.add("Reference sharpness (Laplacian variance): "+String.format(java.util.Locale.US,"%.2f",referenceSharpness));
             int fused=1;
             int[] rejectedSamples={0};
