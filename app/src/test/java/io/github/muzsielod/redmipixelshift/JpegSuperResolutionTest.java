@@ -1,0 +1,78 @@
+package io.github.muzsielod.redmipixelshift;
+
+import org.junit.Test;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+
+public class JpegSuperResolutionTest {
+    @Test public void registrationFindsKnownTranslation() {
+        int width=512,height=512;
+        byte[] reference=new byte[width*height];
+        byte[] moving=new byte[width*height];
+        int state=0x13579bdf;
+        for(int i=0;i<reference.length;i++) {
+            state=state*1664525+1013904223;
+            reference[i]=(byte)(state>>>24);
+            moving[i]=(byte)37;
+        }
+        int expectedX=7,expectedY=-4;
+        for(int y=0;y<height;y++) {
+            for(int x=0;x<width;x++) {
+                int mx=x+expectedX,my=y+expectedY;
+                if(mx>=0&&mx<width&&my>=0&&my<height)
+                    moving[my*width+mx]=reference[y*width+x];
+            }
+        }
+        JpegSuperResolution.Estimate estimate=
+                JpegSuperResolution.estimate(reference,moving,width,height);
+        assertEquals(expectedX,estimate.dx,0.1);
+        assertEquals(expectedY,estimate.dy,0.1);
+        assertTrue("Expected a strong normalized correlation",estimate.score>0.95);
+        assertTrue("A unique translation should have a positive distinct-peak margin",estimate.peakMargin>0.01);
+    }
+
+    @Test public void registrationRecoversFractionalPixelTranslation() {
+        int width=512,height=512;
+        byte[] reference=new byte[width*height];
+        byte[] moving=new byte[width*height];
+        int state=0x2468ace1;
+        for(int i=0;i<reference.length;i++) {
+            state=state*1664525+1013904223;
+            reference[i]=(byte)(state>>>24);
+        }
+        double expectedX=3.5,expectedY=-2.25;
+        for(int y=0;y<height;y++) {
+            for(int x=0;x<width;x++) {
+                double sx=x-expectedX,sy=y-expectedY;
+                int x0=(int)Math.floor(sx),y0=(int)Math.floor(sy);
+                double tx=sx-x0,ty=sy-y0;
+                if(x0<0||x0+1>=width||y0<0||y0+1>=height) {
+                    moving[y*width+x]=(byte)37;
+                    continue;
+                }
+                double p00=reference[y0*width+x0]&255;
+                double p10=reference[y0*width+x0+1]&255;
+                double p01=reference[(y0+1)*width+x0]&255;
+                double p11=reference[(y0+1)*width+x0+1]&255;
+                double top=p00*(1.0-tx)+p10*tx;
+                double bottom=p01*(1.0-tx)+p11*tx;
+                moving[y*width+x]=(byte)Math.round(top*(1.0-ty)+bottom*ty);
+            }
+        }
+        JpegSuperResolution.Estimate estimate=
+                JpegSuperResolution.estimate(reference,moving,width,height);
+        assertEquals(expectedX,estimate.dx,0.35);
+        assertEquals(expectedY,estimate.dy,0.35);
+        assertTrue("Sub-pixel alignment must retain a confident peak",estimate.score>0.25);
+    }
+
+    @Test public void registrationRejectsFlatImagesWithNoVariance() {
+        int width=512,height=512;
+        byte[] flat=new byte[width*height];
+        java.util.Arrays.fill(flat,(byte)80);
+        JpegSuperResolution.Estimate estimate=
+                JpegSuperResolution.estimate(flat,flat,width,height);
+        assertTrue("Flat images must not create a false confidence",estimate.score<0.0);
+        assertEquals("Flat images have no distinct peak",0.0,estimate.peakMargin,1e-9);
+    }
+}

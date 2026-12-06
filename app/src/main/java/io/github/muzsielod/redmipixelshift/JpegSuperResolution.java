@@ -1,0 +1,386 @@
+package io.github.muzsielod.redmipixelshift;
+
+import android.content.ContentResolver;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.net.Uri;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Experimental 2x multi-frame JPEG reconstruction.
+ * Uses full-resolution image registration and sub-pixel sample placement.
+ * It is not a substitute for device-side sensor-shift and does not guarantee
+ * additional resolved detail when the sequence lacks sampling diversity.
+ */
+final class JpegSuperResolution {
+    private static final int SEARCH_RADIUS = 16;
+    private static final int PATCH_HALF = 128;
+    private static final double MIN_CORRELATION = 0.25;
+    private static final float[] SRGB_TO_LINEAR = new float[256];
+    private static final int[] LINEAR_TO_SRGB = new int[65536];
+    static {
+        for(int i=0;i<256;i++) {
+            double v=i/255.0;
+            SRGB_TO_LINEAR[i]=(float)(v<=0.04045?v/12.92:Math.pow((v+0.055)/1.055,2.4));
+        }
+        for(int i=0;i<65536;i++) {
+            double v=i/65535.0;
+            double s=v<=0.0031308?v*12.92:1.055*Math.pow(v,1.0/2.4)-0.055;
+            LINEAR_TO_SRGB[i]=(int)Math.max(0,Math.min(255,Math.round(s*255.0)));
+        }
+    }
+
+    private JpegSuperResolution() {}
+
+    static Result process(List<Uri> uris, ContentResolver resolver) throws IOException {
+        if (uris == null || uris.size() < 2 || uris.size() > 8)
+            throw new IOException("Select 2–8 JPEG frames.");
+        long processingStarted=System.nanoTime();
+        Bitmap reference = decode(resolver, uris.get(0));
+        Bitmap output = null;
+        byte[] referenceGray = null;
+        byte[] counts = null;
+        try {
+            int width=reference.getWidth(), height=reference.getHeight();
+            if (width < 256 || height < 256) throw new IOException("JPEG frames are too small for reliable registration.");
+            long sourcePixels=(long)width*height;
+            long outputPixels=(long)width*2L*(long)height*2L;
+            // Peak live allocations are approximately:
+            // output ARGB_8888 (4 B/pixel) + coverage map (1 B/pixel),
+            // one source ARGB_8888 bitmap + its grayscale plane (5 B/source pixel),
+            // plus fixed row buffers and allocator headroom.
+            long required=outputPixels*5L + sourcePixels*5L + 16L*1024L*1024L;
+            Runtime runtime=Runtime.getRuntime();
+            long available=runtime.maxMemory()-runtime.totalMemory()+runtime.freeMemory();
+            if (required > available*0.82) {
+                throw new IOException("The app heap is too small for a 2× ("+(width*2)+"×"+(height*2)+") output. This build requests Android large-heap mode; restart the app and retry. If it still fails, we need a lower-memory tiled output pipeline.");
+            }
+            referenceGray=toGray(reference);
+            double referenceSharpness=laplacianVariance(referenceGray,width,height);
+            int outWidth=width*2, outHeight=height*2;
+            try {
+                output=Bitmap.createBitmap(outWidth,outHeight,Bitmap.Config.ARGB_8888);
+                Canvas canvas=new Canvas(output);
+                Paint paint=new Paint(Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
+                canvas.drawBitmap(reference,null,new android.graphics.Rect(0,0,outWidth,outHeight),paint);
+                counts=new byte[(int)outputPixels];
+            } catch (OutOfMemoryError e) {
+                throw new IOException("The phone could not allocate the 50-megapixel output buffer. No output was saved.",e);
+            }
+            int[] sourceRow=new int[width];
+            int[] outputRow=new int[outWidth];
+            // The enlarged reference is a low-weight fallback prior, not a
+            // captured high-resolution measurement. Real samples quickly
+            // dominate it during weighted splatting.
+            java.util.Arrays.fill(counts,(byte)2);
+            for(int y=0;y<height;y++) {
+                reference.getPixels(sourceRow,0,width,0,y,width,1);
+                output.getPixels(outputRow,0,outWidth,0,y*2,outWidth,1);
+                // 16 fixed-point units represent one full captured sample.
+                for(int x=0;x<width;x++) counts[(y*2)*outWidth+x*2]=16;
+            }
+            reference.recycle(); reference=null;
+
+            List<String> lines=new ArrayList<>();
+            lines.add("JPEG MULTI-FRAME SUPER-RESOLUTION");
+            lines.add("Output: "+outWidth+"×"+outHeight+" ("+String.format(java.util.Locale.US,"%.2f",outputPixels/1_000_000.0)+" MP)");
+            lines.add("Input: "+uris.size()+" processed JPEG frames.");
+            lines.add("Method: confidence-checked 3×3 local displacement grid; sub-pixel bilinear splatting into a 2× grid with linear-light weighted fusion; unsampled locations use filtered reference enlargement.");
+            lines.add("Reference sharpness (Laplacian variance): "+String.format(java.util.Locale.US,"%.2f",referenceSharpness));
+            int fused=1;
+            double minX=Double.POSITIVE_INFINITY,maxX=Double.NEGATIVE_INFINITY;
+            double minY=Double.POSITIVE_INFINITY,maxY=Double.NEGATIVE_INFINITY;
+            for(int frame=1;frame<uris.size();frame++) {
+                Bitmap moving=decode(resolver,uris.get(frame));
+                try {
+                    if(moving.getWidth()!=width || moving.getHeight()!=height)
+                        throw new IOException("All JPEGs must have identical dimensions.");
+                    byte[] movingGray=toGray(moving);
+                    double movingSharpness=laplacianVariance(movingGray,width,height);
+                    if(movingSharpness < referenceSharpness*0.35)
+                        throw new IOException("Frame "+(frame+1)+" rejected as severely blurred (sharpness "+
+                                String.format(java.util.Locale.US,"%.2f",movingSharpness)+
+                                " vs reference "+String.format(java.util.Locale.US,"%.2f",referenceSharpness)+"). Select a sharper frame.");
+                    Estimate estimate=estimate(referenceGray,movingGray,width,height);
+                    if(estimate.score<MIN_CORRELATION || estimate.peakMargin<0.0015)
+                        throw new IOException("Frame "+(frame+1)+" failed confident registration (correlation="+
+                                String.format(java.util.Locale.US,"%.3f",estimate.score)+", distinct-peak margin="+
+                                String.format(java.util.Locale.US,"%.4f",estimate.peakMargin)+"). Select a sharper, more stable sequence.");
+                    Warp warp=estimateLocalWarp(referenceGray,movingGray,width,height,estimate);
+                    for(int gy=0;gy<3;gy++) for(int gx=0;gx<3;gx++) {
+                        minX=Math.min(minX,warp.dx[gy][gx]); maxX=Math.max(maxX,warp.dx[gy][gx]);
+                        minY=Math.min(minY,warp.dy[gy][gx]); maxY=Math.max(maxY,warp.dy[gy][gx]);
+                    }
+                    addSamples(output,counts,moving,warp,sourceRow,outputRow);
+                    fused++;
+                    lines.add("Frame "+(frame+1)+": global "+String.format(java.util.Locale.US,"%+.2f, %+.2f",estimate.dx,estimate.dy)+
+                            " px; local 3×3 warp; correlation="+String.format(java.util.Locale.US,"%.3f",estimate.score)+
+                            "; peak margin="+String.format(java.util.Locale.US,"%.4f",estimate.peakMargin)+
+                            "; sharpness="+String.format(java.util.Locale.US,"%.2f",movingSharpness));
+                } finally { moving.recycle(); }
+            }
+            double phaseX=maxX-minX, phaseY=maxY-minY;
+            lines.add("Observed translation span: X="+String.format(java.util.Locale.US,"%.2f",phaseX)+
+                    " px, Y="+String.format(java.util.Locale.US,"%.2f",phaseY)+" px.");
+            long sampled=0,multiple=0;
+            for(byte count:counts) { int n=count&255; if(n>2)sampled++; if(n>17)multiple++; }
+            lines.add("Frames combined: "+fused+"/"+uris.size()+".");
+            lines.add("Reconstruction coverage: "+String.format(java.util.Locale.US,"%.1f",100.0*sampled/outputPixels)+
+                    "% of output pixels received weighted source samples; "+String.format(java.util.Locale.US,"%.1f",100.0*multiple/outputPixels)+
+                    "% received contributions from more than one frame. Remaining pixels rely on the reference enlargement.");
+            long elapsedMs=(System.nanoTime()-processingStarted)/1_000_000L;
+            lines.add("Processing time: "+(elapsedMs/1000.0)+" seconds.");
+            lines.add("Important: 2× dimensions do not guarantee 4× resolved detail. Actual gain depends on sub-pixel diversity, lens sharpness, motion and JPEG processing. Translation-only registration cannot correct rotation, parallax, rolling shutter or moving subjects.");
+            return new Result(output,lines.toString(),fused);
+        } catch (IOException | RuntimeException | OutOfMemoryError e) {
+            if(output!=null && !output.isRecycled()) output.recycle();
+            if(e instanceof IOException) throw (IOException)e;
+            throw new IOException("JPEG reconstruction failed: "+e.getMessage(),e);
+        } finally {
+            if(reference!=null && !reference.isRecycled()) reference.recycle();
+        }
+    }
+
+    private static Bitmap decode(ContentResolver resolver,Uri uri) throws IOException {
+        try(InputStream in=resolver.openInputStream(uri)) {
+            if(in==null) throw new IOException("Could not open JPEG: "+uri);
+            BitmapFactory.Options options=new BitmapFactory.Options();
+            options.inPreferredConfig=Bitmap.Config.ARGB_8888;
+            options.inScaled=false;
+            Bitmap bitmap=BitmapFactory.decodeStream(in,null,options);
+            if(bitmap==null) throw new IOException("Selected file is not a decodable JPEG: "+uri);
+            return bitmap;
+        }
+    }
+
+    private static byte[] toGray(Bitmap bitmap) {
+        int w=bitmap.getWidth(),h=bitmap.getHeight();
+        byte[] gray=new byte[w*h];
+        int[] row=new int[w];
+        for(int y=0;y<h;y++) {
+            bitmap.getPixels(row,0,w,0,y,w,1);
+            int base=y*w;
+            for(int x=0;x<w;x++) {
+                int p=row[x];
+                int r=(p>>>16)&255,g=(p>>>8)&255,b=p&255;
+                gray[base+x]=(byte)((77*r+150*g+29*b)>>>8);
+            }
+        }
+        return gray;
+    }
+
+    static Estimate estimate(byte[] a,byte[] b,int width,int height) {
+        return estimateRegion(a,b,width,height,width/2,height/2,SEARCH_RADIUS,0,0,PATCH_HALF);
+    }
+
+    private static Estimate estimateRegion(byte[] a,byte[] b,int width,int height,
+            int cx,int cy,int radius,int baseX,int baseY,int halfPatch) {
+        double best=-2; int bestX=baseX,bestY=baseY;
+        int side=radius*2+1;
+        double[][] scores=new double[side][side];
+        for(int iy=0;iy<side;iy++) {
+            int dy=baseY+iy-radius;
+            for(int ix=0;ix<side;ix++) {
+                int dx=baseX+ix-radius;
+                double s=correlate(a,b,width,height,cx,cy,dx,dy,halfPatch);
+                scores[iy][ix]=s;
+                if(s>best){best=s;bestX=dx;bestY=dy;}
+            }
+        }
+        int bx=bestX-baseX+radius,by=bestY-baseY+radius;
+        double subX=(bx>0&&bx<side-1)
+                ? parabolic(scores[by][bx-1],best,scores[by][bx+1]) : 0.0;
+        double subY=(by>0&&by<side-1)
+                ? parabolic(scores[by-1][bx],best,scores[by+1][bx]) : 0.0;
+        double second=-2.0;
+        for(int iy=0;iy<side;iy++) for(int ix=0;ix<side;ix++) {
+            if(Math.abs(ix-bx)<=1 && Math.abs(iy-by)<=1) continue;
+            second=Math.max(second,scores[iy][ix]);
+        }
+        double margin=second<=-1.5 ? 0.0 : best-second;
+        return new Estimate(bestX+subX,bestY+subY,best,margin);
+    }
+
+    private static Warp estimateLocalWarp(byte[] reference,byte[] moving,int width,int height,Estimate global) {
+        double[][] dx=new double[3][3],dy=new double[3][3];
+        int[] centersX={width/4,width/2,width*3/4};
+        int[] centersY={height/4,height/2,height*3/4};
+        int baseX=(int)Math.round(global.dx),baseY=(int)Math.round(global.dy);
+        for(int gy=0;gy<3;gy++) for(int gx=0;gx<3;gx++) {
+            Estimate local=estimateRegion(reference,moving,width,height,centersX[gx],centersY[gy],
+                    8,baseX,baseY,96);
+            if(local.score>=0.25 && local.peakMargin>=0.0008) {
+                dx[gy][gx]=local.dx; dy[gy][gx]=local.dy;
+            } else {
+                dx[gy][gx]=global.dx; dy[gy][gx]=global.dy;
+            }
+        }
+        return new Warp(dx,dy,width,height);
+    }
+
+    private static double correlate(byte[] a,byte[] b,int w,int h,int cx,int cy,int dx,int dy,int halfPatch) {
+        int margin=Math.max(Math.abs(dx),Math.abs(dy))+2;
+        int left=Math.max(margin,cx-halfPatch);
+        int right=Math.min(w-margin,cx+halfPatch);
+        int top=Math.max(margin,cy-halfPatch);
+        int bottom=Math.min(h-margin,cy+halfPatch);
+        long n=0; double sa=0,sb=0,saa=0,sbb=0,sab=0;
+        for(int y=top;y<bottom;y+=2) {
+            int ai=y*w,bi=(y+dy)*w;
+            for(int x=left;x<right;x+=2) {
+                double av=a[ai+x]&255,bv=b[bi+x+dx]&255;
+                sa+=av;sb+=bv;saa+=av*av;sbb+=bv*bv;sab+=av*bv;n++;
+            }
+        }
+        double va=saa-sa*sa/n,vb=sbb-sb*sb/n;
+        if(va<=0||vb<=0)return -1;
+        return (sab-sa*sb/n)/Math.sqrt(va*vb);
+    }
+
+    private static double laplacianVariance(byte[] gray,int width,int height) {
+        double sum=0.0,sum2=0.0; long n=0;
+        for(int y=2;y<height-2;y+=4) {
+            int row=y*width;
+            for(int x=2;x<width-2;x+=4) {
+                int center=gray[row+x]&255;
+                int lap=(gray[row+x-1]&255)+(gray[row+x+1]&255)+
+                        (gray[row-width+x]&255)+(gray[row+width+x]&255)-4*center;
+                sum+=lap; sum2+=(double)lap*lap; n++;
+            }
+        }
+        if(n==0)return 0.0;
+        double mean=sum/n;
+        return Math.max(0.0,sum2/n-mean*mean);
+    }
+
+    private static double parabolic(double left,double center,double right) {
+        double d=left-2*center+right;
+        if(!Double.isFinite(d)||Math.abs(d)<1e-10)return 0;
+        return Math.max(-0.5,Math.min(0.5,0.5*(left-right)/d));
+    }
+
+    /**
+     * Forward-splats each registered source sample onto the continuous 2x
+     * reconstruction grid. The former nearest-pixel rounding left most
+     * high-resolution locations empty and produced a visibly blocky/checkerboard
+     * result. Bilinear splatting distributes each measurement by its geometric
+     * footprint; accumulation is performed in linear light.
+     *
+     * The byte weight plane is fixed-point: 16 units represent one full sample.
+     * This keeps the 50 MP working set within the existing heap budget.
+     */
+    private static void addSamples(Bitmap output,byte[] weights,Bitmap moving,
+            Warp warp,int[] sourceRow,int[] unusedOutputRow) {
+        int w=moving.getWidth(),h=moving.getHeight(),ow=output.getWidth(),oh=output.getHeight();
+        double minDy=warp.minimumDy(),maxDy=warp.maximumDy();
+        int maxRows=(int)Math.ceil(2.0*(maxDy-minDy))+6;
+        int[][] outputRows=new int[Math.max(6,maxRows)][ow];
+        for(int y=0;y<h;y++) {
+            // Include both rows touched by bilinear splatting, plus a safety row.
+            int minOy=Math.max(0,(int)Math.floor(2.0*(y-maxDy))-1);
+            int maxOy=Math.min(oh-1,(int)Math.floor(2.0*(y-minDy))+2);
+            if(maxOy<minOy)continue;
+            int rowCount=maxOy-minOy+1;
+            if(rowCount>outputRows.length)
+                throw new IllegalStateException("Local motion field exceeded its row buffer.");
+            for(int k=0;k<rowCount;k++)
+                output.getPixels(outputRows[k],0,ow,0,minOy+k,ow,1);
+            moving.getPixels(sourceRow,0,w,0,y,w,1);
+            for(int x=0;x<w;x++) {
+                double rx=x-warp.dxAt(x,y);
+                double ry=y-warp.dyAt(x,y);
+                double fx=2.0*rx, fy=2.0*ry;
+                int x0=(int)Math.floor(fx),y0=(int)Math.floor(fy);
+                double tx=fx-x0,ty=fy-y0;
+                int pixel=sourceRow[x];
+                splat(outputRows,weights,ow,oh,minOy,x0,y0,pixel,(1.0-tx)*(1.0-ty));
+                splat(outputRows,weights,ow,oh,minOy,x0+1,y0,pixel,tx*(1.0-ty));
+                splat(outputRows,weights,ow,oh,minOy,x0,y0+1,pixel,(1.0-tx)*ty);
+                splat(outputRows,weights,ow,oh,minOy,x0+1,y0+1,pixel,tx*ty);
+            }
+            for(int k=0;k<rowCount;k++)
+                output.setPixels(outputRows[k],0,ow,0,minOy+k,ow,1);
+        }
+    }
+
+    private static void splat(int[][] outputRows,byte[] weights,int width,int height,
+            int firstOutputY,int x,int y,int sample,double fraction) {
+        if(fraction<=0.0001 || x<0 || x>=width || y<firstOutputY ||
+                y>=height || y>=firstOutputY+outputRows.length) return;
+        int sampleWeight=(int)Math.round(fraction*16.0);
+        if(sampleWeight<=0)return;
+        int index=y*width+x;
+        int oldWeight=weights[index]&255;
+        int total=oldWeight+sampleWeight;
+        int rowIndex=y-firstOutputY;
+        int oldPixel=outputRows[rowIndex][x];
+        if(oldWeight==0) {
+            outputRows[rowIndex][x]=sample;
+        } else {
+            double alpha=sampleWeight/(double)total;
+            outputRows[rowIndex][x]=weightedAverage(oldPixel,sample,alpha);
+        }
+        weights[index]=(byte)Math.min(255,total);
+    }
+
+    private static int weightedAverage(int oldPixel,int sample,double alpha) {
+        int r=weightedChannel((oldPixel>>>16)&255,(sample>>>16)&255,alpha);
+        int g=weightedChannel((oldPixel>>>8)&255,(sample>>>8)&255,alpha);
+        int b=weightedChannel(oldPixel&255,sample&255,alpha);
+        return 0xff000000|(r<<16)|(g<<8)|b;
+    }
+
+    private static int weightedChannel(int oldValue,int newValue,double alpha) {
+        double linear=SRGB_TO_LINEAR[oldValue]*(1.0-alpha)+SRGB_TO_LINEAR[newValue]*alpha;
+        int index=(int)Math.max(0,Math.min(65535,Math.round(linear*65535.0)));
+        return LINEAR_TO_SRGB[index];
+    }
+
+    private static final class Warp {
+        final double[][] dx,dy;
+        final int width,height;
+        Warp(double[][] dx,double[][] dy,int width,int height) {
+            this.dx=dx; this.dy=dy; this.width=width; this.height=height;
+        }
+        double dxAt(double x,double y) { return interpolate(dx,x,y); }
+        double dyAt(double x,double y) { return interpolate(dy,x,y); }
+        double minimumDy() {
+            double value=Double.POSITIVE_INFINITY;
+            for(double[] row:dy) for(double v:row) value=Math.min(value,v);
+            return value;
+        }
+        double maximumDy() {
+            double value=Double.NEGATIVE_INFINITY;
+            for(double[] row:dy) for(double v:row) value=Math.max(value,v);
+            return value;
+        }
+        private double interpolate(double[][] values,double x,double y) {
+            double gx=x/(width*0.25)-1.0, gy=y/(height*0.25)-1.0;
+            int x0=(int)Math.floor(gx),y0=(int)Math.floor(gy);
+            double tx=gx-x0,ty=gy-y0;
+            if(x0<0){x0=0;tx=0;} else if(x0>1){x0=1;tx=1;}
+            if(y0<0){y0=0;ty=0;} else if(y0>1){y0=1;ty=1;}
+            int x1=x0+1,y1=y0+1;
+            double top=values[y0][x0]*(1-tx)+values[y0][x1]*tx;
+            double bottom=values[y1][x0]*(1-tx)+values[y1][x1]*tx;
+            return top*(1-ty)+bottom*ty;
+        }
+    }
+
+    static final class Result {
+        final Bitmap bitmap; final String report; final int fusedFrames;
+        Result(Bitmap bitmap,String report,int fusedFrames){this.bitmap=bitmap;this.report=report;this.fusedFrames=fusedFrames;}
+    }
+    static final class Estimate {
+        final double dx,dy,score,peakMargin;
+        Estimate(double dx,double dy,double score,double peakMargin){
+            this.dx=dx;this.dy=dy;this.score=score;this.peakMargin=peakMargin;
+        }
+    }
+}

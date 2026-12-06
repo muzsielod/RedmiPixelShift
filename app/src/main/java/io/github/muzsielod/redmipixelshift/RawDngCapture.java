@@ -171,7 +171,11 @@ final class RawDngCapture {
                                             CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE_ON);
                                 }
                                 int[] oisModes = characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION);
-                                if (contains(oisModes, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF)
+                                if (contains(oisModes, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)
+                                        && supports(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE)) {
+                                    requestBuilder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                                            CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON);
+                                } else if (contains(oisModes, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF)
                                         && supports(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE)) {
                                     requestBuilder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
                                             CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF);
