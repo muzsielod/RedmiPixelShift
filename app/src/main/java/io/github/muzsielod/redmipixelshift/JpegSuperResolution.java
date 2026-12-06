@@ -203,7 +203,7 @@ final class JpegSuperResolution {
                     "% received contributions from more than one actual captured frame (reference enlargement is not counted as a frame). Remaining pixels rely on the reference enlargement.");
             long elapsedMs=(System.nanoTime()-processingStarted)/1_000_000L;
             lines.add("Processing time: "+(elapsedMs/1000.0)+" seconds.");
-            lines.add("Important: 2× dimensions do not guarantee 4× resolved detail. Actual gain depends on sub-pixel diversity, lens sharpness, motion and JPEG processing. Translation-only registration cannot correct rotation, parallax, rolling shutter or moving subjects.");
+            lines.add("Important: 2× dimensions do not guarantee 4× resolved detail. Actual gain depends on sub-pixel diversity, lens sharpness, motion and JPEG processing. The 3×3 local displacement field can follow modest spatially varying shifts, including some rotational motion, but it is not a full projective or rolling-shutter model; parallax and moving subjects remain challenging.");
             return new Result(output,lines.toString(),fused);
         } catch (IOException | RuntimeException | OutOfMemoryError e) {
             if(output!=null && !output.isRecycled()) output.recycle();
