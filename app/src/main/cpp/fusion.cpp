@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <vector>
 namespace {
 std::array<int,256> makeIn(){std::array<int,256>a{};for(int i=0;i<256;i++){double v=i/255.0;a[i]=(int)std::lround((v<=.04045?v/12.92:std::pow((v+.055)/1.055,2.4))*65535);}return a;}
