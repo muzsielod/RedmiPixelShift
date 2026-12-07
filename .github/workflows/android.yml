@@ -2,7 +2,7 @@ name: Android CI
 
 on:
   push:
-    branches: [main, "feature/**", "prototype/**"]
+    branches: [main, "feature/**", "prototype/**", "experiment/**"]
   pull_request:
   workflow_dispatch:
 
@@ -40,7 +40,7 @@ jobs:
           set +o pipefail
           yes | "$SDKMANAGER" --licenses
           set -o pipefail
-          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
       - name: Run unit tests
         run: gradle --no-daemon :app:testDebugUnitTest
       - name: Build debug APK
