@@ -138,6 +138,7 @@ final class JpegSuperResolution {
             lines.add("Output: "+outWidth+"×"+outHeight+" ("+String.format(java.util.Locale.US,"%.2f",outputPixels/1_000_000.0)+" MP)");
             lines.add("Input: "+uris.size()+" processed JPEG frames.");
             lines.add("Method: robust affine registration with bounded local residuals; sub-pixel bilinear splatting; edge-aware linear-light fusion with circular output-row buffering.");
+            lines.add("Processing engine: "+(NATIVE_AVAILABLE ? "C++/JNI Android NDK" : "Java fallback")+".");
             lines.add("Reference frame: "+(referenceIndex+1)+"/"+uris.size()+" (automatically selected as the sharpest frame by Laplacian variance).");
             StringBuilder sharpnessSummary=new StringBuilder("Frame sharpness scan (Laplacian variance): ");
             for(int i=0;i<sharpnessByFrame.size();i++) {
