@@ -27,6 +27,16 @@ final class JpegSuperResolution {
     private static final int[] SRGB_TO_LINEAR_Q16 = new int[256];
     private static final int[] LINEAR_TO_SRGB = new int[65536];
     private static final int[] WEIGHT_TO_RECIPROCAL_Q24 = new int[256];
+    private static final boolean NATIVE_AVAILABLE;
+    static {
+        boolean loaded;
+        try { System.loadLibrary("redmipixelshift_native"); loaded=true; }
+        catch (UnsatisfiedLinkError unavailable) { loaded=false; }
+        NATIVE_AVAILABLE=loaded;
+    }
+    private static native int nativeAddSamples(Bitmap output, byte[] weights, byte[] coverage,
+            Bitmap moving, byte[] referenceGray, byte[] movingGray, double[] dx, double[] dy,
+            int frameWeight, int frameId);
     static {
         for(int i=0;i<256;i++) {
             double v=i/255.0;
@@ -128,6 +138,7 @@ final class JpegSuperResolution {
             lines.add("Output: "+outWidth+"×"+outHeight+" ("+String.format(java.util.Locale.US,"%.2f",outputPixels/1_000_000.0)+" MP)");
             lines.add("Input: "+uris.size()+" processed JPEG frames.");
             lines.add("Method: robust affine registration with bounded local residuals; sub-pixel bilinear splatting; edge-aware linear-light fusion with circular output-row buffering.");
+            lines.add("Processing engine: "+(NATIVE_AVAILABLE ? "C++/JNI Android NDK" : "Java fallback")+".");
             lines.add("Reference frame: "+(referenceIndex+1)+"/"+uris.size()+" (automatically selected as the sharpest frame by Laplacian variance).");
             StringBuilder sharpnessSummary=new StringBuilder("Frame sharpness scan (Laplacian variance): ");
             for(int i=0;i<sharpnessByFrame.size();i++) {
@@ -179,8 +190,23 @@ final class JpegSuperResolution {
                             movingSharpness/Math.max(1.0,referenceSharpness)))));
                     int[] frameRejectedSamples={0};
                     long fusionStarted=System.nanoTime();
-                    addSamples(output,counts,frameCoverage,moving,referenceGray,movingGray,warp,sourceRow,
-                            rejectedSamples,frameRejectedSamples,frameWeight,frame+1);
+                    if (NATIVE_AVAILABLE) {
+                        int nativeRejected;
+                        try {
+                            nativeRejected=nativeAddSamples(output,counts,frameCoverage,moving,
+                                    referenceGray,movingGray,flattenWarp(warp.dx),flattenWarp(warp.dy),
+                                    frameWeight,frame+1);
+                        } catch (UnsatisfiedLinkError linkageFailure) {
+                            throw new IOException("Native fusion library could not be invoked.",linkageFailure);
+                        }
+                        if (nativeRejected < 0)
+                            throw new IOException("Native fusion failed safely (status "+nativeRejected+").");
+                        rejectedSamples[0]+=nativeRejected;
+                        frameRejectedSamples[0]+=nativeRejected;
+                    } else {
+                        addSamples(output,counts,frameCoverage,moving,referenceGray,movingGray,warp,sourceRow,
+                                rejectedSamples,frameRejectedSamples,frameWeight,frame+1);
+                    }
                     long fusionMs=(System.nanoTime()-fusionStarted)/1_000_000L;
                     fused++;
                     lines.add("Frame "+(frame+1)+": fusion weight="+frameWeight+"/16; global "+String.format(java.util.Locale.US,"%+.2f, %+.2f",estimate.dx,estimate.dy)+
@@ -221,6 +247,12 @@ final class JpegSuperResolution {
         } finally {
             if(reference!=null && !reference.isRecycled()) reference.recycle();
         }
+    }
+
+    private static double[] flattenWarp(double[][] values) {
+        return new double[]{values[0][0],values[0][1],values[0][2],
+                values[1][0],values[1][1],values[1][2],
+                values[2][0],values[2][1],values[2][2]};
     }
 
     private static Bitmap decode(ContentResolver resolver,Uri uri) throws IOException {

@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(redmipixelshift_native LANGUAGES CXX)
+add_library(redmipixelshift_native SHARED fusion.cpp)
+target_compile_features(redmipixelshift_native PRIVATE cxx_std_17)
+target_compile_options(redmipixelshift_native PRIVATE -O3 -fno-math-errno)
+find_library(log-lib log)
+target_link_libraries(redmipixelshift_native ${log-lib} jnigraphics)
