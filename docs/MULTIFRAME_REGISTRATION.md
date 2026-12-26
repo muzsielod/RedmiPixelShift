@@ -1,37 +1,46 @@
-# Multi-frame RAW registration diagnostics
+# Multi-frame DNG registration and fusion
 
-This milestone adds a first, diagnostic-only translation estimate for a selected sequence of DNG files.
+This document covers the experimental DNG path. Do not confuse it with the separate JPEG 2× super-resolution implementation.
 
-## Method
+## Registration method
 
-- Decode each selected DNG through the existing bounded lossless-JPEG decoder and validated CFA reconstruction.
+- Decode each selected DNG through the supported lossless-JPEG decoder and validated CFA reconstruction.
 - Require matching raster dimensions, ActiveArea, CFA repeat geometry, pattern and plane-colour mapping.
-- Extract one consistent green CFA phase. This avoids correlating red, blue and green photosites as if they were interchangeable.
-- Build a sampled plane at a 2-sensor-pixel interval and calculate zero-mean normalized cross-correlation over a central patch.
-- Search translations up to +/-32 sensor pixels in each axis.
-- Refine the correlation peak with a one-dimensional parabolic fit in X and Y to estimate fractional-pixel offsets.
+- Extract one consistent green CFA phase so red, blue and green photosites are not correlated as if interchangeable.
+- Build a sampled plane at a two-sensor-pixel interval and calculate zero-mean normalized cross-correlation over a central patch.
+- Search translations up to ±32 sensor pixels in each axis and refine the correlation peak with a parabolic fit.
+- Analyze a 3×3 grid of spatial patches independently. Local/global disagreement is diagnostic evidence of non-translation motion, parallax, rolling-shutter effects, moving content or ambiguous texture.
 
-## Interpretation
+Correlation is a diagnostic score, not a probability. The global estimate and regional estimates are not a full motion model.
 
-Frame 1 is the reference and is assigned (0,0). Other offsets describe the candidate translation that best aligns the selected green-phase samples with the reference. Correlation is a diagnostic confidence score, not a probability.
-The report also includes `peakMargin`: the best correlation minus the strongest distinct peak outside the immediate 3x3 neighbourhood of the winning peak. A larger margin indicates a more distinctive match; a small margin suggests competing alignments. This is diagnostic only and is not yet used as an automatic acceptance threshold.
+## Current DNG fusion prototype
 
-For each non-reference frame, the analyzer also estimates translation independently in a 3x3 grid of spatial patches. Each local offset is reported with its correlation, peak margin and distance from the global translation estimate. Agreement across the image supports a simple translation model; disagreement can reveal rotation, parallax, rolling-shutter effects, moving content or weak/ambiguous texture. These local values are diagnostics only: there is deliberately no hard-coded spatial-consistency threshold and no frame is approved for fusion by this check.
+The current same-resolution prototype consumes the global green-phase translation estimates:
+1. it accepts the reference frame and non-reference frames whose registration estimate passes the configured confidence/search-boundary checks;
+2. renders each accepted DNG independently through the supported DNG RGB preview pipeline;
+3. aligns moving RGB frames to the reference with bilinear sampling;
+4. averages corresponding RGB values in linear light;
+5. reports selected/fused/rejected frame counts and the translation-only method.
 
-The current implementation is intentionally limited to translation. It does not estimate rotation, scale, perspective, rolling-shutter deformation or local optical flow. It does not detect or remove moving objects, estimate blur, resample pixels, fuse frames or produce a higher-resolution image.
+The output has the original rendered dimensions. It is intended as an experimental stacking/denoising path, not super-resolution and not raw-CFA-domain reconstruction. The regional 3×3 diagnostics are reported but are not used to warp the fusion output.
 
-A frame marked CANDIDATE passed the correlation threshold and its best match did not land on the search boundary. A peak at the boundary is rejected because the true translation may lie outside the configured search range. Even a CANDIDATE is not approved for fusion. Scenes with weak texture, repeated patterns, parallax, exposure changes or motion can produce misleading matches.
+## Known limitations
 
-## Device test
+- Translation-only alignment; no rotation, scale, projective transform, optical flow or local warp is applied during fusion.
+- No robust moving-subject segmentation; moving content can ghost.
+- Parallax and rolling-shutter deformation are not corrected.
+- Each DNG is rendered independently before fusion, so differences in exposure, color metadata or preview rendering can affect the blend.
+- Bilinear resampling softens detail and can reduce pixel-level sharpness.
+- Registration confidence thresholds are heuristic and require validation across scenes and devices.
+- The prototype does not increase output dimensions or claim additional resolved detail.
 
-1. Install the debug APK from this PR's GitHub Actions artifact.
-2. Capture an 8-frame RAW/DNG sequence of a detailed, stationary subject. Keep the phone as steady as possible but do not deliberately pan.
-3. Select all eight DNG files from that one sequence using **Analyze / register selected DNG frames**.
-4. Save the report.
-5. Repeat with a second 8-frame sequence, ideally with a different detailed subject.
+## Device validation
 
-Record the per-frame X/Y offsets, correlation scores, peak margins and all nine spatial patch estimates. Pay particular attention to whether patch offsets agree with the global estimate and whether local correlation peaks are themselves distinctive.
+1. Capture a sequence of 4 or 8 DNG frames of a detailed, static subject with stable lighting.
+2. Analyze/register the selected sequence and save the diagnostic report.
+3. Inspect global X/Y offsets, correlation, peak margin and all nine regional estimates.
+4. Run the DNG fusion prototype if available in the installed build; retain its report and exported output.
+5. Compare the fused output with the reference frame at 100% and inspect edges, texture, ghosting and noise.
+6. Repeat with a second scene. Include source files, app commit, reports and outputs when reporting a result.
 
-## Safety
-
-Original DNG files and decoded CFA mosaics are read-only. Registration runs on sampled green-phase values only. No source pixels are changed and no fusion is attempted.
+A frame accepted by the current correlation gate is only accepted by this prototype's heuristic. It is not a guarantee of correct alignment or image quality.
